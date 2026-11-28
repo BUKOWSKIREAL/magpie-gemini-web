@@ -64,7 +64,12 @@ describe('24. Cookie input parsing', () => {
 
   it('names the sign-in cookies that are missing', () => {
     assert.throws(() => parseCookieInput(''), /没有收到 Cookie/);
-    assert.throws(() => parseCookieInput('SID=a; HSID=b; NID=c'), /缺少 SSID、APISID、SAPISID、__Secure-1PSID/);
+    assert.throws(() => parseCookieInput('SID=a; HSID=b; NID=c'), /缺少 SSID、APISID、SAPISID、__Secure-1PSID、OSID/);
+  });
+
+  it('rejects a cookie that has the older sign-in set but no OSID', () => {
+    const without = REQUIRED_COOKIES.filter(n => n !== 'OSID').map(n => `${n}=v-${n}`).join('; ');
+    assert.throws(() => parseCookieInput(without), /缺少 OSID/);
   });
 });
 
