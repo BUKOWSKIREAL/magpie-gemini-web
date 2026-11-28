@@ -23,8 +23,8 @@ function retiredTaskError() {
 // its own.
 const ASKED_INDEX_STEP = '确认这个窗口的目标账号索引与刚才填写的一致；无痕窗口中的索引可能和普通窗口不同。如地址是 /u/4/app，应填 4；填错请取消并重新登录。';
 const QUICK_INDEX_STEP = '多账号请把 cookie 和地址栏里的索引一起粘贴，例如地址是 /u/4/app 时粘贴 {"cookie":"…","authuser":4}；只粘贴 cookie 原文则按 0。无痕窗口中的索引可能和普通窗口不同。';
-const RAW_PASTE_STEP = '4. 找到 cookie 那一行，复制它的值，粘贴到下面';
-const QUICK_PASTE_STEP = '4. 找到 cookie 那一行并复制它的值。单账号直接粘贴该值；多账号粘贴 {"cookie":"<该值>","authuser":N}';
+const RAW_PASTE_STEP = '4. 找到 cookie 那一行，复制它的完整值（必须含 OSID；从 gemini.google.com 的请求复制，不要从 google.com 页面导出），粘贴到下面';
+const QUICK_PASTE_STEP = '4. 找到 cookie 那一行并复制它的完整值（必须含 OSID；从 gemini.google.com 的请求复制，不要从 google.com 页面导出）。单账号直接粘贴该值；多账号粘贴 {"cookie":"<该值>","authuser":N}';
 
 const COOKIE_STEPS = [
   '请用浏览器的无痕 / 隐私窗口（推荐 Firefox），不要用你平时登录着 Google 的窗口：后端会定时刷新这份登录，和浏览器共用会被 Google 踢出登录。',
