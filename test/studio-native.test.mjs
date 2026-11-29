@@ -11,6 +11,7 @@ import {
   localStudio,
   installStudio,
   ensureStudio,
+  studioAccountsDisabled,
   studioAdmin,
   studioAccounts,
   stopStudio,
@@ -1378,6 +1379,75 @@ describe('AI Studio Native Lifecycle & Safety Unit Tests', () => {
     await assert.rejects(ensureStudio({ dataDir, fetchFn: signedOut('LAUNCHING') }), /need to sign in again \(2 of 2\)/);
     await assert.rejects(ensureStudio({ dataDir, fetchFn: signedOut('STOPPED') }), /need to sign in again/);
     assert.equal(starts, 0, 'generation is not started for accounts that cannot serve');
+  });
+
+  it('22b. all-disabled accounts are not started and are not waited on', { timeout: 3000 }, async () => {
+    const { dataDir } = installedStandIn('disabled-accounts-test');
+    const disabled = { total: 2, ready: 0, busy: 0, cooldown: 0, auth_required: 0 };
+    const refusal = '请先启用一个可用账户';
+    let starts = 0;
+    let polls = 0;
+    const fetchFn = async (url) => {
+      if (url.includes('/api/auth/login')) {
+        return new Response('{}', { headers: { 'Set-Cookie': 'aistudio_admin=t; Path=/' } });
+      }
+      if (url.includes('/api/control/start')) {
+        starts++;
+        return new Response(JSON.stringify({ error: { message: refusal } }), {
+          status: 400, headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      if (url.includes('/api/status')) {
+        polls++;
+        return Response.json({ version: STUDIO_VERSION, running: false, ready: false, state: 'STOPPED', accounts: disabled });
+      }
+      if (url.includes('/models')) {
+        return new Response(JSON.stringify({ error: { message: refusal } }), {
+          status: 503, headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      return Response.json({});
+    };
+
+    const started = Date.now();
+    const local = await ensureStudio({ dataDir, fetchFn, generationTimeoutMs: 120000 });
+    assert.ok(Date.now() - started < 1000, 'a disabled account set must not wait out the generation timeout');
+    assert.equal(starts, 0, 'generation is not started when every account is disabled');
+    assert.equal(polls, 1, 'status is not polled once generation is left stopped');
+    assert.equal(studioAccountsDisabled(local), true);
+
+    // A service that is already RUNNING is left as it is, and still reported as all disabled.
+    const runningLocal = await ensureStudio({
+      dataDir,
+      fetchFn: adminFetch(() => runningStatus(disabled), () => { starts++; }),
+      generationTimeoutMs: 120000
+    });
+    assert.equal(studioAccountsDisabled(runningLocal), true);
+    assert.equal(starts, 0);
+
+    // Enabling an account lets the next refresh start generation and reach RUNNING.
+    let enabled = false;
+    let enabledStarts = 0;
+    const enabledFetch = async (url) => {
+      if (url.includes('/api/auth/login')) {
+        return new Response('{}', { headers: { 'Set-Cookie': 'aistudio_admin=t; Path=/' } });
+      }
+      if (url.includes('/api/control/start')) {
+        enabledStarts++;
+        enabled = true;
+        return Response.json({ success: true });
+      }
+      if (url.includes('/api/status')) {
+        const accounts = { total: 2, ready: 1, busy: 0, cooldown: 0, auth_required: 0 };
+        return Response.json(enabled
+          ? runningStatus(accounts)
+          : { version: STUDIO_VERSION, running: false, ready: false, state: 'STOPPED', accounts });
+      }
+      return Response.json({ object: 'list', data: [] });
+    };
+    const recovered = await ensureStudio({ dataDir, fetchFn: enabledFetch, generationTimeoutMs: 5000 });
+    assert.equal(enabledStarts, 1, 'an enabled account starts generation on the next refresh');
+    assert.equal(studioAccountsDisabled(recovered), false);
   });
 
   it('23. a management-only caller does not wait for generation, and a full caller is not answered by one', async () => {
