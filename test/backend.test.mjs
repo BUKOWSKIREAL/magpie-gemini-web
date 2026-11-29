@@ -16,6 +16,7 @@ import {
   forward
 } from '../lib/backend.mjs';
 import { emptyStaticSelects } from './helpers/host-login-contract.mjs';
+import { resetProxyRecoveryState } from '../lib/setup.mjs';
 
 // The plugin starts the backend it manages in the data dir; keep tests away from the real one.
 process.env.GEMINI_WEB_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'magpie-gemini-web-test-'));
@@ -1121,5 +1122,272 @@ describe('23. Plugin metadata for Magpie', () => {
     const studio = await AIStudioPlugin();
     assert.equal(web.auth.maxConcurrency, 2);
     assert.equal(studio.auth.maxConcurrency, 1);
+  });
+});
+
+describe('24. Cooled proxy pool is lifted once for model tests and chat (#88)', { concurrency: false }, () => {
+  const API_KEY = 'gw_proxy_recovery_test';
+  const ADMIN = 'adm_proxy_recovery_test';
+  const UNAVAILABLE = 'upstream error: proxy_unavailable: all configured proxies are disabled or in circuit-breaker cooldown';
+  const DIAL = 'upstream error: Post "https://gemini.google.com/app": proxyconnect tcp: dial tcp 127.0.0.1:1: connect: connection refused';
+  const CHAT_BODY = JSON.stringify({
+    model: 'gemini-3.5-flash-lite',
+    messages: [{ role: 'user', content: 'hi' }]
+  });
+
+  let server;
+  let port;
+  let baseURL;
+  let pluginFetch;
+  let proxies;
+  let state;
+  let calls;
+
+  const dataDir = process.env.GEMINI_WEB_DATA_DIR;
+
+  function writeLocal() {
+    fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({ host: '127.0.0.1', port }) + '\n');
+    fs.writeFileSync(path.join(dataDir, 'secrets.json'), JSON.stringify({ apiKey: API_KEY, adminToken: ADMIN }) + '\n', { mode: 0o600 });
+  }
+
+  function clearLocal() {
+    fs.rmSync(path.join(dataDir, 'config.json'), { force: true });
+    fs.rmSync(path.join(dataDir, 'secrets.json'), { force: true });
+    fs.rmSync(path.join(dataDir, 'bin'), { recursive: true, force: true });
+  }
+
+  function json(res, status, body) {
+    res.writeHead(status, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(body));
+  }
+
+  function dispatch(req, res) {
+    const pathname = req.url.split('?')[0];
+    if (pathname.startsWith('/admin/api/') && state.rejectAdmin) {
+      json(res, 401, { error: 'unauthorized' });
+      return;
+    }
+    if (req.method === 'GET' && pathname === '/admin/api/proxies') {
+      json(res, 200, { items: proxies });
+      return;
+    }
+    const reset = pathname.match(/^\/admin\/api\/proxies\/(\d+)\/reset$/);
+    if (req.method === 'POST' && reset) {
+      state.resets += 1;
+      const item = proxies.find(proxy => proxy.id === Number(reset[1]));
+      if (item) {
+        item.fail_count = 0;
+        item.last_error = '';
+      }
+      if (state.aliveOnReset) state.alive = true;
+      json(res, 200, { ok: true });
+      return;
+    }
+    if (pathname === '/admin/api/config' || req.method === 'PATCH' || req.method === 'PUT') {
+      state.mutations += 1;
+      json(res, 500, { error: 'unexpected mutation' });
+      return;
+    }
+    if (req.method === 'POST' && pathname === '/v1/chat/completions') {
+      state.chats += 1;
+      state.bodies.push(calls.at(-1).body);
+      if (state.forceMessage) {
+        const message = state.forceMessage;
+        state.forceMessage = '';
+        json(res, 502, { error: { message } });
+        return;
+      }
+      const unusable = proxies.length > 0 && proxies.every(proxy => !proxy.enabled || (proxy.fail_count ?? 0) >= 5);
+      if (unusable) {
+        json(res, 502, { error: { message: UNAVAILABLE } });
+        return;
+      }
+      if (state.alive) {
+        json(res, 200, { id: 'chatcmpl-ok', choices: [{ message: { content: 'Hi!' } }] });
+        return;
+      }
+      const target = proxies.find(proxy => proxy.enabled);
+      if (target) target.fail_count = (target.fail_count ?? 0) + 3;
+      json(res, 502, { error: { message: DIAL } });
+      return;
+    }
+    json(res, 404, { error: { message: 'missing ' + pathname } });
+  }
+
+  before(async () => {
+    server = http.createServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      calls.push({ method: req.method, url: req.url.split('?')[0], body: Buffer.concat(chunks).toString('utf8'), auth: req.headers.authorization });
+      try {
+        dispatch(req, res);
+      } catch (err) {
+        if (!res.headersSent) json(res, 500, { error: err.message });
+      }
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    port = server.address().port;
+    baseURL = `http://127.0.0.1:${port}/v1`;
+    const plugin = await GeminiWebPlugin({}, { baseURL, requestTimeoutMs: 5000 });
+    pluginFetch = (await plugin.auth.loader(async () => ({
+      type: 'api',
+      key: API_KEY,
+      metadata: { baseURL }
+    }))).fetch;
+  });
+
+  after(async () => {
+    clearLocal();
+    resetProxyRecoveryState();
+    await new Promise(resolve => server.close(resolve));
+  });
+
+  beforeEach(() => {
+    resetProxyRecoveryState();
+    clearLocal();
+    proxies = [];
+    calls = [];
+    state = { chats: 0, resets: 0, mutations: 0, alive: false, aliveOnReset: false, rejectAdmin: false, bodies: [], forceMessage: '' };
+  });
+
+  async function chat(input) {
+    const res = await pluginFetch(input ?? `${baseURL}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: CHAT_BODY
+    });
+    const text = await res.text();
+    return { status: res.status, body: JSON.parse(text), text };
+  }
+
+  it('retries a pool that is already in cooldown, and does not reset again when that exit is still dead', async () => {
+    writeLocal();
+    proxies = [{ id: 1, name: 'dead', url: 'http://127.0.0.1:1', enabled: true, fail_count: 6, last_error: 'connection refused' }];
+
+    const first = await chat();
+    assert.equal(first.status, 502);
+    assert.match(first.body.error.message, /127\.0\.0\.1:1/);
+    assert.match(first.body.error.message, /拒绝连接/);
+    assert.match(first.body.error.message, /熔断已自动解开一次/);
+    assert.doesNotMatch(first.body.error.message, /proxy_unavailable/);
+    assert.equal(state.resets, 1);
+    assert.equal(state.chats, 2, 'the cooled request is retried once after the breaker is lifted');
+    assert.equal(proxies[0].fail_count, 3, 'the dead exit is dialed again and records the retry');
+    assert.deepEqual(state.bodies, [CHAT_BODY, CHAT_BODY]);
+
+    const second = await chat();
+    assert.equal(second.status, 502);
+    assert.match(second.body.error.message, /拒绝连接/);
+    assert.doesNotMatch(second.body.error.message, /熔断已自动解开一次/);
+    assert.equal(state.resets, 1);
+    assert.equal(proxies[0].fail_count, 6);
+
+    const third = await chat();
+    assert.equal(third.status, 502);
+    assert.match(third.body.error.message, /没有再次重置/);
+    assert.match(third.body.error.message, /1 分钟/);
+    assert.doesNotMatch(third.body.error.message, /proxy_unavailable/);
+    assert.equal(state.resets, 1, 'a dead pool is not reset on every cooled request');
+    assert.equal(state.mutations, 0);
+    assert.equal(calls.some(call => call.url === '/admin/api/config' || call.method === 'PATCH'), false);
+    assert.equal(fs.existsSync(path.join(dataDir, 'bin')), false);
+  });
+
+  it('lets a later model test succeed when the cooled exit works after one reset', async () => {
+    writeLocal();
+    state.aliveOnReset = true;
+    proxies = [{ id: 1, url: 'http://127.0.0.1:1', enabled: true, fail_count: 6 }];
+    const req = new Request(`${baseURL}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: CHAT_BODY
+    });
+    const raw = await pluginFetch(req);
+    const first = { status: raw.status, body: await raw.json() };
+    assert.equal(first.status, 200);
+    assert.equal(first.body.choices[0].message.content, 'Hi!');
+    assert.equal(state.resets, 1);
+    assert.equal(state.chats, 2);
+    assert.deepEqual(state.bodies, [CHAT_BODY, CHAT_BODY]);
+
+    const second = await chat();
+    assert.equal(second.status, 200);
+    assert.equal(state.resets, 1);
+    assert.equal(state.chats, 3);
+
+    proxies[0].fail_count = 6;
+    state.alive = false;
+    const third = await chat();
+    assert.equal(third.status, 200, 'a success clears the hold, so the next cooldown can be lifted');
+    assert.equal(state.resets, 2);
+    assert.equal(state.mutations, 0);
+  });
+
+  it('explains a disabled pool without enabling it or falling back to direct', async () => {
+    writeLocal();
+    proxies = [{ id: 1, url: 'http://127.0.0.1:1', enabled: false, fail_count: 0 }];
+    const res = await chat();
+    assert.equal(res.status, 502);
+    assert.match(res.body.error.message, /都已停用/);
+    assert.match(res.body.error.message, /连通性测试/);
+    assert.match(res.body.error.message, new RegExp(`http://127\\.0\\.0\\.1:${port}/admin`));
+    assert.doesNotMatch(res.body.error.message, /proxy_unavailable/);
+    assert.equal(state.resets, 0);
+    assert.equal(state.chats, 1);
+    assert.equal(proxies[0].enabled, false);
+    assert.equal(state.mutations, 0);
+  });
+
+  it('explains proxy_unavailable from a backend this plugin does not manage, without calling its admin API', async () => {
+    proxies = [{ id: 1, url: 'http://127.0.0.1:1', enabled: true, fail_count: 6 }];
+    const res = await chat();
+    assert.equal(res.status, 502);
+    assert.match(res.body.error.message, /fallback_direct/);
+    assert.match(res.body.error.message, /测试模型/);
+    assert.equal(state.chats, 1);
+    assert.equal(calls.some(call => call.url.startsWith('/admin/')), false);
+  });
+
+  it('leaves an unrelated upstream 502 unchanged and does not reset a dial that has not cooled the pool', async () => {
+    writeLocal();
+    proxies = [{ id: 1, url: 'http://127.0.0.1:1', enabled: true, fail_count: 0 }];
+    const dial = await chat();
+    assert.equal(dial.status, 502);
+    assert.match(dial.body.error.message, /拒绝连接/);
+    assert.doesNotMatch(dial.body.error.message, /熔断已自动解开/);
+    assert.equal(state.resets, 0);
+    assert.equal(state.chats, 1);
+
+    state.forceMessage = 'upstream error: account quota exceeded';
+    const other = await chat();
+    assert.equal(other.status, 502);
+    assert.equal(other.body.error.message, 'upstream error: account quota exceeded');
+    assert.equal(state.resets, 0);
+    assert.equal(state.chats, 2);
+    assert.equal(state.mutations, 0);
+  });
+
+  it('shares one reset when two cooled model tests run together, then both retry', async () => {
+    writeLocal();
+    state.aliveOnReset = true;
+    proxies = [{ id: 1, url: 'http://127.0.0.1:1', enabled: true, fail_count: 6 }];
+    const [a, b] = await Promise.all([chat(), chat()]);
+    assert.equal(a.status, 200);
+    assert.equal(b.status, 200);
+    assert.equal(state.resets, 1);
+    assert.equal(state.chats, 4);
+    assert.equal(state.mutations, 0);
+  });
+
+  it('says when the cooldown could not be lifted, instead of the raw proxy_unavailable string', async () => {
+    writeLocal();
+    state.rejectAdmin = true;
+    proxies = [{ id: 1, url: 'http://127.0.0.1:1', enabled: true, fail_count: 6 }];
+    const res = await chat();
+    assert.equal(res.status, 502);
+    assert.match(res.body.error.message, /自动重置没有成功/);
+    assert.doesNotMatch(res.body.error.message, /proxy_unavailable/);
+    assert.equal(state.chats, 1);
+    assert.equal(state.resets, 0);
   });
 });

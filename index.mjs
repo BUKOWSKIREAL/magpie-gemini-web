@@ -1,7 +1,7 @@
-import { normalizeBaseURL, settings, credentials, listModels, forward, UNREACHABLE_HEADER, PLUGIN_ICON } from './lib/backend.mjs';
+import { normalizeBaseURL, settings, credentials, listModels, forward, makeOpenAIError, UNREACHABLE_HEADER, PLUGIN_ICON } from './lib/backend.mjs';
 import { ensureBackend, localBackend, localSetup } from './lib/native.mjs';
 import { registerMagpieCleanup, isPluginRemovedInActiveMagpie } from './lib/cleanup.mjs';
-import { parseSignInPaste, parseAuthuser, importCookie, ensureProxy, validateProxyURL, requireLoginBackend, dynamicAskPrompts, apiKeyPrompt, extractApiKey } from './lib/setup.mjs';
+import { parseSignInPaste, parseAuthuser, importCookie, ensureProxy, validateProxyURL, requireLoginBackend, dynamicAskPrompts, apiKeyPrompt, extractApiKey, recoverCooledProxies, noteProxyPoolHealthy, classifyProxyFailure, explainProxyFailure } from './lib/setup.mjs';
 import { usage, poolChoices, poolAccounts, accountEmail } from './lib/usage.mjs';
 import { isContainerEnv, dockerProxyHint } from './lib/proc.mjs';
 
@@ -66,25 +66,119 @@ function managedBackend(baseURL, key) {
   return local && local.baseURL === baseURL && (!key || local.apiKey === key) ? local : null;
 }
 
+function requestURL(input) {
+  if (typeof input === 'string') return input;
+  if (input instanceof URL) return input.href;
+  if (input instanceof Request) return input.url;
+  if (input && typeof input.url === 'string') return input.url;
+  return '';
+}
+
+function isChatCompletion(input) {
+  try {
+    return new URL(requestURL(input)).pathname.endsWith('/chat/completions');
+  } catch {
+    return false;
+  }
+}
+
+async function upstreamErrorMessage(res) {
+  if (!res || res.status !== 502) return '';
+  const type = res.headers.get('content-type') || '';
+  if (type && !type.includes('json')) return '';
+  let text;
+  try {
+    text = await res.clone().text();
+  } catch {
+    return '';
+  }
+  try {
+    const message = JSON.parse(text)?.error?.message;
+    return typeof message === 'string' ? message : '';
+  } catch {
+    return '';
+  }
+}
+
+async function managedLocal(getAuth, opts) {
+  try {
+    const c = credentials(await getAuth(), opts);
+    return managedBackend(c.baseURL, c.key);
+  } catch {
+    return null;
+  }
+}
+
 // forwardManaged is forward(), but when the backend this plugin manages can't be reached it
-// starts the backend and tries once more.
+// starts the backend and tries once more. A chat the managed backend rejects because every
+// proxy is in circuit-breaker cooldown is lifted once and retried (#88); a dead or disabled
+// pool is explained instead of being reset on every request.
 async function forwardManaged(input, init, getAuth, opts) {
-  const retryInput = input instanceof Request ? input.clone() : input;
-  const res = await forward(input, init, getAuth, opts);
-  if (res.headers.get(UNREACHABLE_HEADER) !== 'unreachable') return res;
-  let c;
+  const spare = input instanceof Request ? input.clone() : input;
+  let res = await forward(input, init, getAuth, opts);
+  let retryInput = spare;
+  if (res.headers.get(UNREACHABLE_HEADER) === 'unreachable') {
+    let c;
+    try {
+      c = credentials(await getAuth(), opts);
+    } catch {
+      return res;
+    }
+    if (!managedBackend(c.baseURL, c.key)) return res;
+    try {
+      await ensureBackend({ proxy: opts.proxy });
+    } catch {
+      return res;
+    }
+    retryInput = input instanceof Request ? spare.clone() : spare;
+    res = await forward(spare, init, getAuth, opts);
+  }
+  return releaseCooledProxies(res, retryInput, init, getAuth, opts);
+}
+
+async function releaseCooledProxies(res, retryInput, init, getAuth, opts) {
+  if (!isChatCompletion(retryInput)) return res;
+  let origin = '';
   try {
-    c = credentials(await getAuth(), opts);
+    origin = new URL(requestURL(retryInput)).origin;
   } catch {
     return res;
   }
-  if (!managedBackend(c.baseURL, c.key)) return res;
-  try {
-    await ensureBackend({ proxy: opts.proxy });
-  } catch {
+  if (res.ok) {
+    noteProxyPoolHealthy(origin);
     return res;
   }
-  return forward(retryInput, init, getAuth, opts);
+
+  const message = await upstreamErrorMessage(res);
+  const kind = classifyProxyFailure(message);
+  if (!kind) return res;
+
+  let recovery = {};
+  if (kind === 'unavailable') {
+    const local = await managedLocal(getAuth, opts);
+    if (local) {
+      try {
+        recovery = await recoverCooledProxies(local);
+      } catch (err) {
+        recovery = { action: 'error', message: String(err?.message || err).slice(0, 300), origin: local.origin };
+      }
+      if (recovery.action === 'reset') {
+        const retried = await forward(retryInput, init, getAuth, opts);
+        if (retried.ok) {
+          noteProxyPoolHealthy(origin);
+          return retried;
+        }
+        const retryMessage = await upstreamErrorMessage(retried);
+        const retryKind = classifyProxyFailure(retryMessage);
+        if (!retryKind) return retried;
+        const retryRecovery = retryKind === 'dial'
+          ? { action: 'retried', origin: local.origin }
+          : { action: 'held', origin: local.origin, backoffMs: recovery.backoffMs };
+        return makeOpenAIError(502, explainProxyFailure(retryKind, retryMessage, retryRecovery));
+      }
+    }
+  }
+  return makeOpenAIError(502, explainProxyFailure(kind, message, recovery));
 }
 
 export const GeminiWebPlugin = async (_input, options = {}) => {

@@ -1,4 +1,4 @@
-import { describe, it, before, after } from 'node:test';
+import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9,7 +9,7 @@ import { EventEmitter } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import { GeminiWebPlugin } from '../index.mjs';
 import { binaryPath, ensureBackend, installBackend, localBackend, pinnedBinary } from '../lib/native.mjs';
-import { parseCookieInput, parseSignInPaste, parseAuthuser, importCookie, ensureProxy, validateProxyURL, requireLoginBackend, REQUIRED_COOKIES } from '../lib/setup.mjs';
+import { parseCookieInput, parseSignInPaste, parseAuthuser, importCookie, ensureProxy, validateProxyURL, requireLoginBackend, REQUIRED_COOKIES, recoverCooledProxies, resetProxyRecoveryState, noteProxyPoolHealthy, classifyProxyFailure, explainProxyFailure, PROXY_RECOVERY_BACKOFF_MS } from '../lib/setup.mjs';
 import { emptyStaticSelects, resolvePrompts, retainAnswered, magpiePassesInputs } from './helpers/host-login-contract.mjs';
 
 const LOGIN_CAPABILITIES = { capabilities: { account_proxy_binding: true } };
@@ -815,5 +815,163 @@ describe('27. One-click sign-in through the plugin', () => {
       globalThis.fetch = realFetch;
       db.exec('DELETE FROM proxies');
     }
+  });
+});
+
+describe('proxy pool cooldown recovery', { concurrency: false }, () => {
+  const setup = { origin: 'http://127.0.0.1:18083', adminToken: 'adm-test' };
+  let proxies;
+  let calls;
+
+  beforeEach(() => {
+    resetProxyRecoveryState();
+    proxies = [];
+    calls = [];
+  });
+
+  const fetchFn = async (url, init) => {
+    const parsed = new URL(url);
+    calls.push({ method: init.method, path: parsed.pathname, auth: init.headers.Authorization, body: init.body });
+    if (init.headers.Authorization !== `Bearer ${setup.adminToken}`) {
+      return Response.json({ error: 'unauthorized' }, { status: 401 });
+    }
+    if (parsed.pathname === '/admin/api/config' || init.method === 'PATCH' || init.method === 'PUT') {
+      return Response.json({ error: 'config or enable must not be written' }, { status: 500 });
+    }
+    if (parsed.pathname === '/admin/api/proxies' && init.method === 'GET') {
+      return Response.json({ items: proxies });
+    }
+    const reset = parsed.pathname.match(/^\/admin\/api\/proxies\/(\d+)\/reset$/);
+    if (reset && init.method === 'POST') {
+      const item = proxies.find(proxy => proxy.id === Number(reset[1]));
+      if (item) item.fail_count = 0;
+      return Response.json({ ok: true });
+    }
+    return Response.json({ error: 'unexpected ' + parsed.pathname }, { status: 500 });
+  };
+
+  it('resets enabled cooled exits once, and not again until the backoff passes', async () => {
+    proxies = [
+      { id: 2, url: 'http://127.0.0.1:1', enabled: true, fail_count: 6 },
+      { id: 1, url: 'http://127.0.0.1:2', enabled: true, fail_count: 5 }
+    ];
+    const t0 = 10_000_000;
+    const first = await recoverCooledProxies(setup, { fetchFn, now: t0 });
+    assert.equal(first.action, 'reset');
+    assert.deepEqual([...first.ids].sort((a, b) => a - b), [1, 2]);
+    assert.equal(first.backoffMs, PROXY_RECOVERY_BACKOFF_MS);
+    assert.equal(calls.filter(call => call.method === 'POST').length, 2);
+    assert.deepEqual(calls.filter(call => call.method === 'POST').map(call => call.path).sort(), [
+      '/admin/api/proxies/1/reset',
+      '/admin/api/proxies/2/reset'
+    ]);
+
+    // The pool is still cooled: a dead exit records failures again. Do not reset-loop it.
+    proxies.forEach(proxy => { proxy.fail_count = 6; });
+    calls.length = 0;
+    const held = await recoverCooledProxies(setup, { fetchFn, now: t0 + PROXY_RECOVERY_BACKOFF_MS - 1 });
+    assert.equal(held.action, 'held');
+    assert.equal(calls.filter(call => call.method === 'POST').length, 0);
+
+    const again = await recoverCooledProxies(setup, { fetchFn, now: t0 + PROXY_RECOVERY_BACKOFF_MS });
+    assert.equal(again.action, 'reset');
+    assert.equal(calls.filter(call => call.method === 'POST').length, 2);
+  });
+
+  it('resets again inside the backoff after a chat succeeded, and when a new exit is cooled', async () => {
+    proxies = [{ id: 1, url: 'http://127.0.0.1:1', enabled: true, fail_count: 6 }];
+    const t0 = 5_000;
+    assert.equal((await recoverCooledProxies(setup, { fetchFn, now: t0 })).action, 'reset');
+    proxies[0].fail_count = 6;
+    noteProxyPoolHealthy(setup.origin);
+    assert.equal((await recoverCooledProxies(setup, { fetchFn, now: t0 + 1 })).action, 'reset');
+
+    proxies = [
+      { id: 1, url: 'http://127.0.0.1:1', enabled: true, fail_count: 6 },
+      { id: 4, url: 'http://127.0.0.1:9', enabled: true, fail_count: 5 }
+    ];
+    const added = await recoverCooledProxies(setup, { fetchFn, now: t0 + 2 });
+    assert.equal(added.action, 'reset');
+    assert.deepEqual(added.ids, [1, 4]);
+  });
+
+  it('lets a sibling retry a lift that already cleared fail_count, without resetting again', async () => {
+    proxies = [{ id: 1, url: 'http://127.0.0.1:1', enabled: true, fail_count: 6 }];
+    const t0 = 1000;
+    assert.equal((await recoverCooledProxies(setup, { fetchFn, now: t0 })).action, 'reset');
+    assert.equal(proxies[0].fail_count, 0);
+    calls.length = 0;
+    const sibling = await recoverCooledProxies(setup, { fetchFn, now: t0 + 10 });
+    assert.equal(sibling.action, 'reset');
+    assert.deepEqual(sibling.ids, []);
+    assert.equal(sibling.already, true);
+    assert.equal(calls.filter(call => call.method === 'POST').length, 0);
+
+    proxies = [{ id: 1, url: 'http://127.0.0.1:1', enabled: false, fail_count: 0 }];
+    const disabled = await recoverCooledProxies(setup, { fetchFn, now: t0 + 20 });
+    assert.equal(disabled.action, 'disabled');
+    assert.equal(calls.filter(call => call.method === 'POST').length, 0);
+  });
+
+  it('does not enable or reset a pool whose exits are all disabled', async () => {
+    proxies = [{ id: 1, url: 'http://127.0.0.1:1', enabled: false, fail_count: 9 }];
+    const result = await recoverCooledProxies(setup, { fetchFn, now: 1 });
+    assert.equal(result.action, 'disabled');
+    assert.deepEqual(calls.map(call => `${call.method} ${call.path}`), ['GET /admin/api/proxies']);
+  });
+
+  it('resets only the cooled enabled exit when another exit is disabled', async () => {
+    proxies = [
+      { id: 1, url: 'http://127.0.0.1:1', enabled: false, fail_count: 8 },
+      { id: 2, url: 'http://127.0.0.1:2', enabled: true, fail_count: 6 },
+      { id: 3, url: 'http://127.0.0.1:3', enabled: true, fail_count: 0 }
+    ];
+    const result = await recoverCooledProxies(setup, { fetchFn });
+    assert.deepEqual(result.ids, [2]);
+    assert.equal(proxies[0].enabled, false);
+    assert.equal(proxies[0].fail_count, 8);
+    assert.equal(proxies[1].fail_count, 0);
+    assert.equal(calls.some(call => call.method === 'PATCH' || call.path === '/admin/api/config'), false);
+  });
+
+  it('shares one in-flight recovery across concurrent callers', async () => {
+    proxies = [{ id: 1, url: 'http://127.0.0.1:1', enabled: true, fail_count: 6 }];
+    let listed = 0;
+    const slow = async (url, init) => {
+      if (new URL(url).pathname === '/admin/api/proxies' && init.method === 'GET') {
+        listed += 1;
+        await new Promise(resolve => setTimeout(resolve, 30));
+      }
+      return fetchFn(url, init);
+    };
+    const [a, b] = await Promise.all([
+      recoverCooledProxies(setup, { fetchFn: slow }),
+      recoverCooledProxies(setup, { fetchFn: slow })
+    ]);
+    assert.equal(a.action, 'reset');
+    assert.equal(b.action, 'reset');
+    assert.equal(listed, 1);
+    assert.equal(calls.filter(call => call.path.endsWith('/reset')).length, 1);
+  });
+
+  it('names a dead dial and a cooled or disabled pool without promising a direct connection', () => {
+    assert.equal(classifyProxyFailure('upstream error: proxy_unavailable: all configured proxies are disabled or in circuit-breaker cooldown'), 'unavailable');
+    assert.equal(classifyProxyFailure('upstream error: Post "https://gemini.google.com/app": proxyconnect tcp: dial tcp 127.0.0.1:1: connect: connection refused'), 'dial');
+    assert.equal(classifyProxyFailure('upstream error: something else'), null);
+    const dial = explainProxyFailure('dial', 'upstream error: proxyconnect tcp: dial tcp 127.0.0.1:1: connect: connection refused', { action: 'retried' });
+    assert.match(dial, /127\.0\.0\.1:1/);
+    assert.match(dial, /熔断已自动解开一次/);
+    assert.match(dial, /不会因此改走直连/);
+    const held = explainProxyFailure('unavailable', '', { action: 'held', origin: setup.origin, backoffMs: PROXY_RECOVERY_BACKOFF_MS });
+    assert.match(held, /没有再次重置/);
+    assert.match(held, /1 分钟内不会重复自动重置/);
+    assert.doesNotMatch(held, /proxy_unavailable/);
+    const disabled = explainProxyFailure('unavailable', '', { action: 'disabled', origin: setup.origin });
+    assert.match(disabled, /都已停用/);
+    assert.match(disabled, /连通性测试/);
+    assert.match(disabled, /不会/);
+    const unmanaged = explainProxyFailure('unavailable', '');
+    assert.match(unmanaged, /fallback_direct/);
+    assert.match(unmanaged, /测试模型/);
   });
 });
