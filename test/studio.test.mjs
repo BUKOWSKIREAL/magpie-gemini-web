@@ -1089,6 +1089,78 @@ describe('AI Studio Plugin & Models Unit Tests', () => {
     }
   });
 
+  it('a model refresh with every account disabled does not start or fail', { timeout: 5000 }, async () => {
+    const setup = standInSetup('managed-key');
+    const refusal = '请先启用一个可用账户';
+    const json = { 'Content-Type': 'application/json' };
+    const disabledAccounts = { total: 2, ready: 0, busy: 0, cooldown: 0, auth_required: 0 };
+    let phase = 'disabled';
+    try {
+      serverResponses['/api/status'] = (req, res) => {
+        const running = phase === 'running';
+        const accounts = phase === 'disabled'
+          ? disabledAccounts
+          : { total: 2, ready: 1, busy: 0, cooldown: 0, auth_required: 0 };
+        res.writeHead(200, json);
+        res.end(JSON.stringify({
+          version: STUDIO_VERSION, state: running ? 'RUNNING' : 'STOPPED', running, ready: running, accounts
+        }));
+      };
+      serverResponses['/api/control/start'] = (req, res) => {
+        phase = 'running';
+        res.writeHead(200, json);
+        res.end('{}');
+      };
+      serverResponses['/v1/models'] = (req, res) => {
+        if (phase !== 'running') {
+          res.writeHead(503, json);
+          res.end(JSON.stringify({ error: { message: refusal } }));
+          return;
+        }
+        res.writeHead(200, json);
+        res.end(JSON.stringify({
+          object: 'list',
+          data: [{
+            id: 'gemini-4-argon',
+            name: 'Gemini 4 Argon',
+            supported_generation_methods: ['generateContent'],
+            capabilities: { chat_model: true, function_declarations: true }
+          }]
+        }));
+      };
+
+      const plugin = await AIStudioPlugin({}, { studio: { baseURL: serverURL } });
+      const managedAuth = {
+        type: 'api',
+        key: 'managed-key',
+        metadata: { mode: 'studio', managed: true, baseURL: serverURL }
+      };
+      const existing = { 'gemini-4-argon': { id: 'gemini-4-argon', name: 'kept' } };
+      const from = serverRequests.length;
+      const started = Date.now();
+      const listed = await plugin.provider.models({ models: existing }, { auth: managedAuth });
+      const during = serverRequests.slice(from);
+      assert.ok(Date.now() - started < 2000, 'the refresh must not wait out generation startup');
+      assert.equal(listed[Symbol.for('magpie.fellBack')], true);
+      assert.equal(listed['gemini-4-argon'].name, 'kept');
+      assert.equal(during.some(r => r.url === '/api/control/start'), false);
+      assert.equal(during.some(r => r.url === '/v1/models'), false, 'a stopped backend is not asked for models');
+
+      phase = 'enabled';
+      const recoveredFrom = serverRequests.length;
+      const recovered = await plugin.provider.models({ models: existing }, { auth: managedAuth });
+      const recovery = serverRequests.slice(recoveredFrom);
+      assert.equal(recovery.filter(r => r.method === 'POST' && r.url === '/api/control/start').length, 1);
+      assert.equal(recovered[Symbol.for('magpie.fellBack')], undefined);
+      assert.equal(recovered['gemini-4-argon'].name, 'Gemini 4 Argon');
+    } finally {
+      delete serverResponses['/api/status'];
+      delete serverResponses['/api/control/start'];
+      delete serverResponses['/v1/models'];
+      setup.remove();
+    }
+  });
+
   const jsonHeaders = { 'Content-Type': 'application/json' };
   // fakeCamoufox puts where the service would have downloaded Camoufox an executable of its name
   // (and the version the service pins in its application.ini)
