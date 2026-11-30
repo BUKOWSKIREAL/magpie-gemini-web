@@ -157,6 +157,8 @@ describe('plugin UI locale', () => {
       again: accountUsage({ id: 'b', state: 'auth_required' }, []).error,
       cooling: cooldownWindows(cooling, [ready], now)[0],
       empty: poolUsage([], []).error,
+      oneAgain: poolUsage([{ id: 'a@x', state: 'auth_required' }], []).user,
+      twoAgain: poolUsage([{ id: 'a@x', state: 'auth_required' }, { id: 'b@x', state: 'auth_required' }], []).user,
       held: explainProxyFailure('unavailable', '', { action: 'held', origin: 'http://127.0.0.1:9', backoffMs: 60000 })
     }));
     assert.equal(english.state, 'Ready');
@@ -164,6 +166,8 @@ describe('plugin UI locale', () => {
     assert.equal(english.cooling.name, 'All models');
     assert.equal(english.cooling.display, '1/1 account cooling down: quota exhausted');
     assert.match(english.empty, /Add an account and connect \(recommended\)/);
+    assert.equal(english.oneAgain, 'a@x (1 needs to sign in again)');
+    assert.equal(english.twoAgain, 'a@x +1 (2 need to sign in again)');
     assert.match(english.held, /within 1 minute/);
     assert.match(english.held, /will not switch to a direct connection/);
     assert.doesNotMatch(english.held, /fallback_direct|打开 fallback_direct/);
