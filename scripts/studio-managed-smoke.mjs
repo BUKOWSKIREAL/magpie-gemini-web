@@ -10,6 +10,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { execFileSync, spawn } from 'node:child_process';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
+// The cancellation check matches the Chinese connection page. Outside
+// `node --test` the plugin follows the machine language.
+process.env.MAGPIE_PLUGIN_LOCALE = 'zh';
 const args = process.argv.slice(2);
 const packageRoot = args.find(arg => arg.startsWith('--package-root='))?.slice('--package-root='.length) || root;
 const download = args.includes('--download');

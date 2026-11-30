@@ -14,6 +14,10 @@ import { AIStudioPlugin } from '../index.mjs';
 import { smokeStudioLifecycle, removeSmokeData } from './studio-lifecycle-smoke.mjs';
 
 export async function smokeOfficialStudio({ binary, version, archivePath } = {}) {
+  // The checks below match the Chinese connection page and usage card.
+  // Outside `node --test` the plugin follows the machine language, and the
+  // GitHub runners are English.
+  process.env.MAGPIE_PLUGIN_LOCALE = 'zh';
   const selected = binary ? validateStudioBinary(binary) : undefined;
   const selectedHash = selected ? computeFileHash(selected) : undefined;
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'magpie-studio-official-smoke-'));

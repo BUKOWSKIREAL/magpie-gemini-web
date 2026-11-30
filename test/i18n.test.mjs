@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { GeminiWebPlugin } from '../index.mjs';
 import { AIStudioPlugin, accountUsage, poolUsage, cooldownWindows } from '../lib/studio.mjs';
 import { openStudioConnect as openLegacyConnect } from '../lib/studio-connect-legacy.mjs';
@@ -58,6 +60,23 @@ describe('plugin UI locale', () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it('honors MAGPIE_PLUGIN_LOCALE outside the test runner', () => {
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const run = (locale) => {
+      const result = spawnSync(process.execPath, ['--input-type=module', '-e', "import { t } from './lib/i18n.mjs'; process.stdout.write(t('Hello', '你好'));"], {
+        cwd: fileURLToPath(new URL('..', import.meta.url)),
+        env: { ...env, MAGPIE_PLUGIN_LOCALE: locale },
+        encoding: 'utf8'
+      });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout;
+    };
+    assert.equal(run('zh'), '你好');
+    assert.equal(run('zh-TW'), '你好');
+    assert.equal(run('en'), 'Hello');
   });
 
   it('keeps the test runner on Chinese unless withLocale says otherwise', () => {
