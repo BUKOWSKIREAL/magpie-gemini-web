@@ -1177,7 +1177,8 @@ describe('AI Studio Plugin & Models Unit Tests', () => {
     try {
       const plugin = await AIStudioPlugin({}, { studio: { baseURL: serverURL } });
       const oneClick = plugin.auth.methods[1];
-      assert.match(oneClick.label, /直接打开/);
+      assert.equal(oneClick.label, 'Open the Google sign-in window');
+      assert.match(oneClick.labels.zh, /直接打开/);
 
       serverResponses['/api/accounts'] = (req, res) => {
         if (req.method === 'POST') {
@@ -1340,7 +1341,7 @@ describe('AI Studio Plugin & Models Unit Tests', () => {
     serverResponses['/api/accounts/tasks'] = { status: 200, headers: jsonHeaders, body: JSON.stringify({ tasks: [] }) };
     try {
       const plugin = await AIStudioPlugin({});
-      const method = custom ? plugin.auth.methods.find(m => m.label === '指定 AIStudio2API 程序路径（高级）') : plugin.auth.methods[0];
+      const method = custom ? plugin.auth.methods.find(m => m.label === 'Choose an AIStudio2API program path (advanced)') : plugin.auth.methods[0];
       if (custom) {
         assert.equal(method.prompts[0].validate(binary), undefined);
         assert.match(method.prompts[0].validate(''), /executable/);
@@ -1401,7 +1402,8 @@ describe('AI Studio Plugin & Models Unit Tests', () => {
 
   it('9d. one sign-in way asks nothing the first time, then offers a new account or a local one', async () => {
     const plugin = await AIStudioPlugin({}, { studio: { baseURL: serverURL } });
-    assert.deepEqual(plugin.auth.methods.map(m => m.label), ['添加账号并连接（推荐）', '直接打开 Google 登录窗口', '通过粘贴 Cookie 登录（无头 / 远程环境适用）', '指定 AIStudio2API 程序路径（高级）', '连接已有 AIStudio2API（地址 + API key）']);
+    assert.deepEqual(plugin.auth.methods.map(m => m.label), ['Add an account and connect (recommended)', 'Open the Google sign-in window', 'Sign in by pasting a Cookie (for headless / remote environments)', 'Choose an AIStudio2API program path (advanced)', 'Connect an existing AIStudio2API (address + API key)']);
+    assert.deepEqual(plugin.auth.methods.map(m => m.labels.zh), ['添加账号并连接（推荐）', '直接打开 Google 登录窗口', '通过粘贴 Cookie 登录（无头 / 远程环境适用）', '指定 AIStudio2API 程序路径（高级）', '连接已有 AIStudio2API（地址 + API key）']);
     const google = plugin.auth.methods[1];
 
     // Nothing set up: no question, and asking installs nothing (authorize sets it up)
@@ -1423,9 +1425,9 @@ describe('AI Studio Plugin & Models Unit Tests', () => {
       serverResponses['/api/accounts'] = accountsResponse(POOL);
       const question = await google.ask({});
       assert.deepEqual(question.options, [
-        { label: '添加新的 Google 账号', value: '+new', hint: '打开登录窗口' },
-        { label: 'a@example.com', value: 'a@example.com', hint: '账号就绪' },
-        { label: 'b@example.com', value: 'b@example.com', hint: '需要重新登录：会打开登录窗口' }
+        { label: 'Add a new Google account', labels: { zh: '添加新的 Google 账号' }, value: '+new', hint: 'Opens a sign-in window', hints: { zh: '打开登录窗口' } },
+        { label: 'a@example.com', value: 'a@example.com', hint: 'Ready', hints: { zh: '账号就绪' } },
+        { label: 'b@example.com', value: 'b@example.com', hint: 'Needs to sign in again: a sign-in window will open', hints: { zh: '需要重新登录：会打开登录窗口' } }
       ]);
       assert.equal(await google.ask({ account: 'a@example.com' }), null, 'answered: nothing more to ask');
 
@@ -1493,13 +1495,14 @@ describe('AI Studio Plugin & Models Unit Tests', () => {
       serverResponses['/api/accounts'] = accountsResponse(POOL);
       const connect = await hosted[0].ask({});
       assert.deepEqual(connect.options, [
-        { label: '添加新的 Google 账号', value: '+new', hint: '导入 Chrome / Cookie，或浏览器登录' },
-        { label: 'a@example.com', value: 'a@example.com', hint: '账号就绪' },
-        { label: 'b@example.com', value: 'b@example.com', hint: '需要在账号管理页重新登录' }
+        { label: 'Add a new Google account', labels: { zh: '添加新的 Google 账号' }, value: '+new', hint: 'Import from Chrome or a Cookie, or sign in with the browser', hints: { zh: '导入 Chrome / Cookie，或浏览器登录' } },
+        { label: 'a@example.com', value: 'a@example.com', hint: 'Ready', hints: { zh: '账号就绪' } },
+        { label: 'b@example.com', value: 'b@example.com', hint: 'Sign in again on the account admin page', hints: { zh: '需要在账号管理页重新登录' } }
       ]);
       const browser = await hosted[1].ask({});
       assert.equal(browser.options[1].value, 'a@example.com');
-      assert.equal(browser.options[0].hint, '打开登录窗口');
+      assert.equal(browser.options[0].hint, 'Opens a sign-in window');
+      assert.equal(browser.options[0].hints.zh, '打开登录窗口');
       assert.equal(await hosted[0].ask({ account: 'a@example.com' }), null);
 
       const closed = http.createServer();
