@@ -45,6 +45,7 @@ import { STUDIO_VERSION, PINNED_ARCHIVES, CAMOUFOX_VERSION } from './helpers/stu
 import { officialArchive } from './helpers/studio-official.mjs';
 import { proxyLine } from '../lib/studio.mjs';
 import { openProgressPage } from '../lib/studio-page.mjs';
+import { withLocale } from '../lib/i18n.mjs';
 
 const offlineFetch = async () => { throw Object.assign(new Error('offline fixture'), {code:'ECONNREFUSED'}); };
 
@@ -1448,6 +1449,116 @@ describe('AI Studio Native Lifecycle & Safety Unit Tests', () => {
     const recovered = await ensureStudio({ dataDir, fetchFn: enabledFetch, generationTimeoutMs: 5000 });
     assert.equal(enabledStarts, 1, 'an enabled account starts generation on the next refresh');
     assert.equal(studioAccountsDisabled(recovered), false);
+  });
+
+  it('22c. restricted, verification, and region-blocked accounts are named, and turned-off accounts stay quiet', async () => {
+    const { dataDir } = installedStandIn('blocked-accounts-test');
+    const verifyMessage = 'Google 要求先验证该账户才能继续使用 Gemini API，在官网完成账户验证，官网跳转 https://aistudio.google.com/verify-account';
+    const regionMessage = 'Region not supported.';
+    const regionDetail = 'AI Studio 不支持当前出口地区，为该账户或全局代理换用支持地区的出口';
+    const refusal = '请先启用一个可用账户';
+    let accounts = [
+      { id: 'verify@example.com', label: 'verify@example.com', enabled: true, state: 'restricted', verification_required: true, message: verifyMessage },
+      { id: 'region@example.com', label: 'region@example.com', enabled: true, state: 'unavailable', message: regionMessage, catalog_error: regionDetail }
+    ];
+    let counters = { total: 2, ready: 0, busy: 0, cooldown: 0, auth_required: 0 };
+    let state = 'STOPPED';
+    let starts = 0;
+    const fetchFn = async (url) => {
+      if (url.includes('/api/auth/login')) {
+        return new Response('{}', { headers: { 'Set-Cookie': 'aistudio_admin=t; Path=/' } });
+      }
+      if (url.includes('/api/accounts')) return Response.json({ accounts });
+      if (url.includes('/api/control/start')) {
+        starts++;
+        return new Response(JSON.stringify({ error: { message: refusal } }), {
+          status: 400, headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      if (url.includes('/api/status')) {
+        return Response.json({
+          version: STUDIO_VERSION, running: state === 'RUNNING', ready: false, state, accounts: counters
+        });
+      }
+      return Response.json({});
+    };
+    const explainsBlock = err => {
+      assert.match(err.message, /verify@example.com/);
+      assert.match(err.message, new RegExp(verifyMessage.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+      assert.match(err.message, /region@example.com/);
+      assert.match(err.message, /Region not supported/);
+      assert.match(err.message, /不支持当前出口地区/);
+      assert.doesNotMatch(err.message, /请先启用一个可用账户/);
+      return true;
+    };
+
+    const started = Date.now();
+    await assert.rejects(ensureStudio({ dataDir, fetchFn, generationTimeoutMs: 120000 }), explainsBlock);
+    assert.ok(Date.now() - started < 1000, 'a blocked account set must not wait out the generation timeout');
+    assert.equal(starts, 0, 'generation is not started when every on account is blocked');
+
+    state = 'RUNNING';
+    await assert.rejects(ensureStudio({ dataDir, fetchFn, generationTimeoutMs: 120000 }), explainsBlock);
+    assert.equal(starts, 0, 'a running service with only blocked accounts is not a quiet disabled pool');
+
+    accounts = [{ id: 'off@example.com', label: 'off@example.com', enabled: false, state: 'disabled', message: regionMessage }];
+    counters = { total: 1, ready: 0, busy: 0, cooldown: 0, auth_required: 0 };
+    state = 'STOPPED';
+    const quiet = await ensureStudio({ dataDir, fetchFn, generationTimeoutMs: 120000 });
+    assert.equal(studioAccountsDisabled(quiet), true);
+    assert.equal(starts, 0, 'a leftover region message on a turned-off account does not start generation');
+
+    accounts = [
+      { id: 'off@example.com', label: 'off@example.com', enabled: false, state: 'disabled' },
+      { id: 'verify@example.com', label: 'verify@example.com', enabled: true, state: 'restricted', verification_required: true }
+    ];
+    counters = { total: 2, ready: 0, busy: 0, cooldown: 0, auth_required: 0 };
+    await assert.rejects(ensureStudio({ dataDir, fetchFn, generationTimeoutMs: 120000 }), err => {
+      assert.match(err.message, /verify-account/);
+      assert.match(err.message, /off@example.com/);
+      assert.doesNotMatch(err.message, /请先启用一个可用账户/);
+      return true;
+    });
+    assert.equal(starts, 0, 'one turned-off account does not hide another account\'s verification requirement');
+
+    accounts = [{ id: 'region@example.com', label: 'region@example.com', enabled: true, state: 'ready', catalog_error: regionMessage }];
+    counters = { total: 1, ready: 1, busy: 0, cooldown: 0, auth_required: 0 };
+    await assert.rejects(ensureStudio({ dataDir, fetchFn, generationTimeoutMs: 5000 }), err => {
+      assert.match(err.message, /Region not supported/);
+      assert.doesNotMatch(err.message, /请先启用一个可用账户/);
+      return true;
+    });
+    assert.equal(starts, 1, 'a status that still counts a ready account may try to start');
+
+    accounts = [{ id: 'off@example.com', label: 'off@example.com', enabled: false, state: 'disabled' }];
+    const refusedQuiet = await ensureStudio({ dataDir, fetchFn, generationTimeoutMs: 5000 });
+    assert.equal(studioAccountsDisabled(refusedQuiet), true);
+    assert.equal(starts, 2, 'a refusal is checked against the account list before it is repeated');
+
+    accounts = null;
+    await assert.rejects(ensureStudio({ dataDir, fetchFn, generationTimeoutMs: 5000 }), err => {
+      assert.match(err.message, /没有读到各账号的状态/);
+      assert.doesNotMatch(err.message, /请先启用一个可用账户/);
+      return true;
+    });
+
+    accounts = [
+      { id: 'verify@example.com', label: 'verify@example.com', enabled: true, state: 'restricted', verification_required: true },
+      { id: 'region@example.com', label: 'region@example.com', enabled: true, state: 'unavailable', catalog_error: regionMessage }
+    ];
+    counters = { total: 2, ready: 0, busy: 0, cooldown: 0, auth_required: 0 };
+    state = 'STOPPED';
+    const startsBeforeEnglish = starts;
+    await withLocale('en', async () => {
+      await assert.rejects(ensureStudio({ dataDir, fetchFn, generationTimeoutMs: 120000 }), err => {
+        assert.match(err.message, /cannot start generation/);
+        assert.match(err.message, /verify@example.com Service restricted: .*verify-account/);
+        assert.match(err.message, /region@example.com Temporarily unavailable: Region not supported/);
+        assert.doesNotMatch(err.message, /请先启用一个可用账户|无法开始生成/);
+        return true;
+      });
+    });
+    assert.equal(starts, startsBeforeEnglish, 'an English report still does not start generation');
   });
 
   it('23. a management-only caller does not wait for generation, and a full caller is not answered by one', async () => {

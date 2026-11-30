@@ -147,6 +147,12 @@ describe('plugin UI locale', () => {
       name: '所有模型', used: 100, resetsAt: new Date(now + 60000).toISOString(), display: '1/1 个账号冷却中：quota exhausted'
     }]);
     assert.match(poolUsage([], []).error, /添加账号并连接（推荐）/);
+    assert.match(accountUsage({ id: 'v', state: 'restricted', verification_required: true }, []).error, /服务受限：Google 要求先完成账户验证才能使用 Gemini API/);
+    assert.match(accountUsage({ id: 'g', state: 'unavailable', catalog_error: 'Region not supported.' }, []).error, /暂时不可用：Region not supported/);
+    assert.match(poolUsage([
+      { id: 'v', label: 'v@x', state: 'restricted', verification_required: true },
+      { id: 'g', label: 'g@x', state: 'unavailable', message: 'Region not supported.' }
+    ], []).error, /现在都不能生成：v@x 服务受限：Google 要求先完成账户验证才能使用 Gemini API；g@x 暂时不可用：Region not supported/);
     const held = explainProxyFailure('unavailable', '', { action: 'held', origin: 'http://127.0.0.1:9', backoffMs: 60000 });
     assert.match(held, /1 分钟内不会重复自动重置/);
     assert.match(held, /不会自动改走直连/);
@@ -159,7 +165,13 @@ describe('plugin UI locale', () => {
       empty: poolUsage([], []).error,
       oneAgain: poolUsage([{ id: 'a@x', state: 'auth_required' }], []).user,
       twoAgain: poolUsage([{ id: 'a@x', state: 'auth_required' }, { id: 'b@x', state: 'auth_required' }], []).user,
-      held: explainProxyFailure('unavailable', '', { action: 'held', origin: 'http://127.0.0.1:9', backoffMs: 60000 })
+      held: explainProxyFailure('unavailable', '', { action: 'held', origin: 'http://127.0.0.1:9', backoffMs: 60000 }),
+      verify: accountUsage({ id: 'v', state: 'restricted', verification_required: true }, []).error,
+      region: accountUsage({ id: 'g', state: 'unavailable', catalog_error: 'Region not supported.' }, []).error,
+      blocked: poolUsage([
+        { id: 'v', label: 'v@x', state: 'restricted', verification_required: true },
+        { id: 'g', label: 'g@x', state: 'unavailable', message: 'Region not supported.' }
+      ], []).error
     }));
     assert.equal(english.state, 'Ready');
     assert.match(english.again, /Add an account and connect \(recommended\)/);
@@ -168,6 +180,10 @@ describe('plugin UI locale', () => {
     assert.match(english.empty, /Add an account and connect \(recommended\)/);
     assert.equal(english.oneAgain, 'a@x (1 needs to sign in again)');
     assert.equal(english.twoAgain, 'a@x +1 (2 need to sign in again)');
+    assert.match(english.verify, /service restricted: Google requires account verification before this account can use the Gemini API/);
+    assert.match(english.region, /temporarily unavailable: Region not supported/);
+    assert.match(english.blocked, /No Google account on the local AI Studio can generate right now: v@x Service restricted: Google requires account verification before this account can use the Gemini API; g@x Temporarily unavailable: Region not supported/);
+    assert.doesNotMatch(english.blocked, /请先启用一个可用账户|管理页/);
     assert.match(english.held, /within 1 minute/);
     assert.match(english.held, /will not switch to a direct connection/);
     assert.doesNotMatch(english.held, /fallback_direct|打开 fallback_direct/);
