@@ -1376,8 +1376,8 @@ describe('AI Studio Native Lifecycle & Safety Unit Tests', () => {
 
     let starts = 0;
     const signedOut = state => adminFetch(() => launchingStatus(state, { total: 2, ready: 0, busy: 0, cooldown: 0, auth_required: 2 }), () => { starts++; });
-    await assert.rejects(ensureStudio({ dataDir, fetchFn: signedOut('LAUNCHING') }), /need to sign in again \(2 of 2\)/);
-    await assert.rejects(ensureStudio({ dataDir, fetchFn: signedOut('STOPPED') }), /need to sign in again/);
+    await assert.rejects(ensureStudio({ dataDir, fetchFn: signedOut('LAUNCHING') }), /需要重新登录（2 \/ 2）/);
+    await assert.rejects(ensureStudio({ dataDir, fetchFn: signedOut('STOPPED') }), /需要重新登录/);
     assert.equal(starts, 0, 'generation is not started for accounts that cannot serve');
   });
 
@@ -1672,7 +1672,7 @@ describe('AI Studio Native Lifecycle & Safety Unit Tests', () => {
     installedStandIn('relogin-hint-test');
     ensureStudioConfig(dataDir);
     const signedOut = adminFetch(() => launchingStatus('STOPPED', { total: 1, ready: 0, busy: 0, cooldown: 0, auth_required: 1 }));
-    await assert.rejects(ensureStudio({ dataDir, fetchFn: signedOut }), err => err.message.includes('用 Google 账号登录（推荐）') && err.message.includes(studioCommand('relogin', { dataDir })));
+    await assert.rejects(ensureStudio({ dataDir, fetchFn: signedOut }), err => err.message.includes('添加账号并连接（推荐）') && err.message.includes(studioCommand('relogin', { dataDir })));
   });
 
   it('30. an install takes the archive an earlier one kept only when it checks out', async () => {

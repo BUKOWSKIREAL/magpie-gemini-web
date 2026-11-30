@@ -361,12 +361,15 @@ describe('studioImportCookie & Docker headless login flows', () => {
     try {
       process.env.DOCKER_CONTAINER = '0';
       const desktopPlugin = await AIStudioPlugin({}, { studio: { baseURL: local.baseURL } });
-      assert.equal(desktopPlugin.auth.methods[0].label, '添加账号并连接（推荐）');
-      assert.equal(desktopPlugin.auth.methods[2].label, '通过粘贴 Cookie 登录（无头 / 远程环境适用）');
+      assert.equal(desktopPlugin.auth.methods[0].label, 'Add an account and connect (recommended)');
+      assert.equal(desktopPlugin.auth.methods[0].labels.zh, '添加账号并连接（推荐）');
+      assert.equal(desktopPlugin.auth.methods[2].label, 'Sign in by pasting a Cookie (for headless / remote environments)');
+      assert.equal(desktopPlugin.auth.methods[2].labels.zh, '通过粘贴 Cookie 登录（无头 / 远程环境适用）');
 
       process.env.DOCKER_CONTAINER = '1';
       const dockerPlugin = await AIStudioPlugin({}, { studio: { baseURL: local.baseURL } });
-      assert.equal(dockerPlugin.auth.methods[0].label, '粘贴 Cookie 无头登录（Docker / 远程服务器推荐）');
+      assert.equal(dockerPlugin.auth.methods[0].label, 'Paste a Cookie (recommended for Docker / remote servers)');
+      assert.equal(dockerPlugin.auth.methods[0].labels.zh, '粘贴 Cookie 无头登录（Docker / 远程服务器推荐）');
       assert.match(dockerPlugin.auth.methods[1].label, /127\.0\.0\.1/);
 
       const cookieMethod = dockerPlugin.auth.methods[0];

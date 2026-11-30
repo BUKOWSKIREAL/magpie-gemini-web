@@ -19,6 +19,7 @@ Keep this file compact and link-checked: every path reference is validated by `s
 | Studio cross-host lock & updater | `lib/studio-updates.mjs`, `docs/models/studio-lock-protocol.tla` | `test/studio-updates.test.mjs`, `test/studio-update-outcomes.test.mjs`, `test/studio-lock-model.test.mjs` |
 | Studio lifecycle & native install | `lib/studio-native.mjs`, `index.mjs`, `lib/studio-upstream.mjs` | `test/studio-native.test.mjs`, `test/studio-official.test.mjs`, `test/studio-pins.test.mjs` |
 | Magpie plugin HTTP / Bun runtime | `index.mjs`, `lib/usage.mjs` | `test/studio-connect.test.mjs`, `test/studio-connect-legacy.test.mjs` (Node & `bun test`) |
+| Plugin UI language | `lib/i18n.mjs` | `test/i18n.test.mjs` |
 | Standalone backend & cleanup | `lib/cleanup.mjs`, `lib/cleanup-detached.cjs` | `test/cleanup.test.mjs`, `test/backend.test.mjs`, `test/backend-release.test.mjs` |
 | Release & npm propagation | `scripts/verify-published-package.mjs`, `scripts/release-plugin.mjs` | `test/release-plugin.test.mjs`, `.github/workflows/verify-package.yml` |
 | Diff interrogation & CI | `scripts/interrogate-diff.mjs` | `test/interrogate-diff.test.mjs`, `.github/workflows/test.yml`, `.github/workflows/studio-upstream-watch.yml` |
