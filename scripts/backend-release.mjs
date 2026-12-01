@@ -41,9 +41,13 @@ for (const name of ['ARGON_PROBE_COOKIE', 'GW2A_UPLOAD_PROBE', 'SQL_DSN', 'GOOS'
 const go = (argv, extraEnv = {}) => execFileSync('go', argv, { cwd: source, env: { ...env, ...extraEnv }, stdio: 'inherit' });
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const patchPath = path.join(root, 'patches/argon.patch');
+const patchSha256 = hash(fs.readFileSync(patchPath));
 const flags = ['-trimpath', '-buildvcs=false', '-ldflags=-s -w'];
 
 try {
+  if (verify && release.patchSha256 !== patchSha256) {
+    throw new Error(`Release pin mismatch for patches/argon.patch: built ${patchSha256}`);
+  }
   let upstream = path.join(root, 'backend-source');
   try {
     execFileSync('git', ['-C', upstream, 'cat-file', '-e', `${release.upstream.commit}^{commit}`], { stdio: 'pipe' });
@@ -98,12 +102,17 @@ try {
     }
     fs.copyFileSync(path.join(root, 'LICENSE-UPSTREAM'), path.join(output, 'LICENSE-UPSTREAM'));
     const build = { version: release.version, upstream: release.upstream, goVersion: release.goVersion,
-      patch: 'patches/argon.patch', patchSha256: hash(fs.readFileSync(patchPath)),
+      patch: 'patches/argon.patch', patchSha256,
       versionOverride: release.version, cgoEnabled: false, flags, binaries };
     fs.writeFileSync(path.join(output, 'build.json'), `${JSON.stringify(build, null, 2)}\n`);
     const assets = [...Object.values(binaries).map(b => b.asset), sourceName, 'LICENSE-UPSTREAM', 'build.json'].sort();
     fs.writeFileSync(path.join(output, 'SHA256SUMS.txt'), assets.map(name => `${hash(fs.readFileSync(path.join(output, name)))}  ${name}\n`).join(''));
-    if (writePins) fs.writeFileSync(pinPath, `${JSON.stringify({ ...release, binaries }, null, 2)}\n`);
+    if (writePins) {
+      const meta = { ...release };
+      delete meta.binaries;
+      delete meta.patchSha256;
+      fs.writeFileSync(pinPath, `${JSON.stringify({ ...meta, patchSha256, binaries }, null, 2)}\n`);
+    }
   }
   console.log(`Release artifacts ready: ${output}`);
 } finally {
