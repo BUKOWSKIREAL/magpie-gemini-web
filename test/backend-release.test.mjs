@@ -55,7 +55,8 @@ it('ships pinned optimized and rollback downloads for all six supported targets'
     assert.match(text, /4\.33\.1-magpie\.2/);
     assert.match(text, /backend-v4\.33\.1-magpie\.2/);
     assert.match(text, new RegExp(patchHash));
-    assert.match(text, /404/);
+    assert.match(text, /The six platform binaries are published on that tag|六个平台的二进制已随该标签发布/);
+    assert.doesNotMatch(text, /not published yet|尚未发布|尚未上传|404/);
   }
 });
 
