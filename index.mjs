@@ -310,7 +310,7 @@ export const GeminiWebPlugin = async (_input, options = {}) => {
           const loginURL = asked ? `https://gemini.google.com/u/${asked}/app` : GEMINI_URL;
           const ready = ensureBackend({ proxy });
           ready.catch(() => {});
-          const proxyHint = dockerProxyHint(proxy);
+          const proxyHint = dockerProxyHint(proxy, { container: inContainer });
           return {
             // An empty url keeps Magpie from opening a browser (openBrowser: false).
             url: opts.openBrowser ? loginURL : '',
@@ -332,7 +332,7 @@ export const GeminiWebPlugin = async (_input, options = {}) => {
                 local = await ready;
                 added = await importCookie(local, pasted.cookie, { authuser, ...(proxy ? { proxy } : {}) });
               } catch (err) {
-                const hint = dockerProxyHint(proxy);
+                const hint = dockerProxyHint(proxy, { container: inContainer });
                 return { type: 'failed', error: hint ? `${err.message}\n${hint}` : err.message };
               }
               const account = (await poolAccounts().catch(() => [])).find(a => a.id === added.id);
@@ -351,7 +351,7 @@ export const GeminiWebPlugin = async (_input, options = {}) => {
           placeholder: opts.baseURL,
           validate: value => {
             try {
-              normalizeBaseURL(value || opts.baseURL);
+              normalizeBaseURL(value || opts.baseURL, opts);
             } catch (e) {
               return e.message;
             }
@@ -370,7 +370,7 @@ export const GeminiWebPlugin = async (_input, options = {}) => {
           return {
             type: 'success',
             ...(key === undefined ? {} : { key }),
-            metadata: { baseURL: normalizeBaseURL(inputs?.baseURL || opts.baseURL) }
+            metadata: { baseURL: normalizeBaseURL(inputs?.baseURL || opts.baseURL, opts) }
           };
         }
       }, {

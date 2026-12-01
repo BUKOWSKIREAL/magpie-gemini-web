@@ -186,8 +186,11 @@ describe('Container detection and proxy helpers', () => {
 
   it('detects loopback proxies and generates Docker proxy guidance only when needed', () => {
     assert.equal(isLoopbackProxy('http://127.0.0.1:7890'), true);
+    assert.equal(isLoopbackProxy('http://127.0.0.2:7890'), true);
     assert.equal(isLoopbackProxy('http://localhost:7890'), true);
+    assert.equal(isLoopbackProxy('http://foo.localhost:7890'), true);
     assert.equal(isLoopbackProxy('socks5://[::1]:1080'), true);
+    assert.equal(isLoopbackProxy('socks5://[::ffff:127.0.0.1]:1080'), true);
     assert.equal(isLoopbackProxy('http://host.docker.internal:7890'), false);
     assert.equal(isLoopbackProxy(''), false);
 

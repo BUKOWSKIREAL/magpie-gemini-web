@@ -39,15 +39,58 @@ describe('1. URL normalization/root/subpath/HTTPS/local IPv6', () => {
     assert.equal(normalizeBaseURL('https://gateway.example.com/proxy/v1/'), 'https://gateway.example.com/proxy/v1');
   });
 
-  it('supports local loopback IPv6 and localhost', () => {
+  it('supports local loopback IPv6, localhost and all of 127.0.0.0/8', () => {
     assert.equal(normalizeBaseURL('http://[::1]:8083'), 'http://[::1]:8083/v1');
     assert.equal(normalizeBaseURL('http://localhost:8083/'), 'http://localhost:8083/v1');
+    assert.equal(normalizeBaseURL('http://foo.localhost:8083'), 'http://foo.localhost:8083/v1');
+    assert.equal(normalizeBaseURL('http://127.0.0.2:8083'), 'http://127.0.0.2:8083/v1');
+    assert.equal(normalizeBaseURL('http://127.1.2.3:8083'), 'http://127.1.2.3:8083/v1');
+    assert.equal(normalizeBaseURL('http://[::ffff:127.0.0.1]:8083'), 'http://[::ffff:7f00:1]:8083/v1');
+  });
+
+  it('supports container host aliases over HTTP for a backend on the Docker host', () => {
+    assert.equal(normalizeBaseURL('http://host.docker.internal:8083/v1'), 'http://host.docker.internal:8083/v1');
+    assert.equal(normalizeBaseURL('http://host.docker.internal:2048'), 'http://host.docker.internal:2048/v1');
+    assert.equal(normalizeBaseURL('http://HOST.DOCKER.INTERNAL:8083/v1/'), 'http://host.docker.internal:8083/v1');
+    assert.equal(normalizeBaseURL('http://gateway.docker.internal:8083/v1'), 'http://gateway.docker.internal:8083/v1');
+    assert.equal(normalizeBaseURL('http://host.containers.internal:8083/v1'), 'http://host.containers.internal:8083/v1');
+    for (const host of [
+      'host.lima.internal',
+      'host.orb.internal',
+      'host.minikube.internal',
+      'host.k3d.internal',
+      'kubernetes.docker.internal',
+      'docker.for.mac.host.internal',
+      'docker.for.win.localhost'
+    ]) {
+      assert.equal(normalizeBaseURL(`http://${host}:8083`), `http://${host}:8083/v1`);
+    }
   });
 });
 
 describe('2. Reject remote HTTP, userinfo, query, fragment', () => {
-  it('rejects remote HTTP', () => {
+  it('rejects remote and private-network HTTP by default', () => {
     assert.throws(() => normalizeBaseURL('http://remote-server.com/v1'), /HTTP only allowed for local loopback/);
+    assert.throws(() => normalizeBaseURL('http://host.docker.internal.example.com/v1'), /HTTP only allowed for local loopback/);
+    assert.throws(() => normalizeBaseURL('http://notlocalhost:8083/v1'), /HTTP only allowed for local loopback/);
+    assert.throws(() => normalizeBaseURL('http://192.168.1.5:8083/v1'), /HTTP only allowed for local loopback/);
+    assert.throws(() => normalizeBaseURL('http://10.0.0.5:8083/v1'), /HTTP only allowed for local loopback/);
+    assert.throws(() => normalizeBaseURL('http://backend.lan:8083/v1'), /set allowInsecureBaseURL: true/);
+  });
+
+  it('allows non-local HTTP only with an explicit allowInsecureBaseURL', () => {
+    assert.equal(
+      normalizeBaseURL('http://192.168.1.5:8083/v1', { allowInsecureBaseURL: true }),
+      'http://192.168.1.5:8083/v1'
+    );
+    assert.equal(
+      normalizeBaseURL('http://backend.lan:8083', { allowInsecureBaseURL: true }),
+      'http://backend.lan:8083/v1'
+    );
+    assert.throws(
+      () => normalizeBaseURL('http://192.168.1.5:8083/v1', { allowInsecureBaseURL: false }),
+      /HTTP only allowed for local loopback/
+    );
   });
 
   it('rejects userinfo credentials in URL', () => {
@@ -82,6 +125,7 @@ describe('3. Invalid options validation', () => {
   it('accepts valid options and sets defaults', () => {
     const s = settings();
     assert.equal(s.baseURL, DEFAULT_BASE);
+    assert.equal(s.allowInsecureBaseURL, false);
     assert.equal(s.allowTools, true);
     assert.equal(s.allowImages, true);
     assert.equal(settings({ allowImages: false }).allowImages, false);
@@ -93,6 +137,11 @@ describe('3. Invalid options validation', () => {
     assert.equal(s.proxy, '');
     assert.equal(settings({ stripCitations: false }).stripCitations, false);
     assert.equal(settings({ proxy: ' http://127.0.0.1:7890 ' }).proxy, 'http://127.0.0.1:7890');
+    assert.equal(settings({ allowInsecureBaseURL: true }).allowInsecureBaseURL, true);
+    assert.equal(
+      settings({ baseURL: 'http://192.168.1.5:8083/v1', allowInsecureBaseURL: true }).baseURL,
+      'http://192.168.1.5:8083/v1'
+    );
   });
 
   it('rejects unknown options to catch typos', () => {
@@ -110,6 +159,8 @@ describe('3. Invalid options validation', () => {
     assert.throws(() => settings({ stripCitations: 'off' }), /stripCitations: must be a boolean/);
     assert.throws(() => settings({ proxy: 123 }), /proxy: must be a string/);
     assert.throws(() => settings({ proxy: '127.0.0.1:7890' }), /代理地址/);
+    assert.throws(() => settings({ allowInsecureBaseURL: 'yes' }), /allowInsecureBaseURL: must be a boolean/);
+    assert.throws(() => settings({ baseURL: 'http://192.168.1.5:8083/v1' }), /HTTP only allowed for local loopback/);
   });
 });
 
@@ -128,6 +179,15 @@ describe('4. Auth metadata precedence and key CRLF', () => {
       metadata: { baseURL: 'https://proxy.example.com/v1' }
     }, opts);
     assert.equal(creds.baseURL, 'https://proxy.example.com/v1');
+  });
+
+  it('revalidates metadata.baseURL with the allowInsecureBaseURL option', () => {
+    const auth = { type: 'api', key: 'gw_key', metadata: { baseURL: 'http://192.168.1.5:8083/v1' } };
+    assert.throws(() => credentials(auth, settings()), /HTTP only allowed for local loopback/);
+    assert.equal(
+      credentials(auth, settings({ allowInsecureBaseURL: true })).baseURL,
+      'http://192.168.1.5:8083/v1'
+    );
   });
 
   it('rejects CR or LF in API key', () => {
@@ -194,6 +254,18 @@ describe('7. API prompt default validation', () => {
     assert.deepEqual(await authorize({ baseURL: 'https://proxy.example.com/' }), {
       type: 'success',
       metadata: { baseURL: 'https://proxy.example.com/v1' }
+    });
+  });
+
+  it('allows a non-local HTTP backend only with allowInsecureBaseURL', async () => {
+    const plugin = await GeminiWebPlugin({}, { allowInsecureBaseURL: true });
+    const method = plugin.auth.methods.find(item => item.type === 'api');
+
+    assert.equal(method.prompts[0].validate('http://192.168.1.5:8083'), undefined);
+    assert.deepEqual(await method.authorize({ baseURL: 'http://192.168.1.5:8083', key: 'gw_key' }), {
+      type: 'success',
+      key: 'gw_key',
+      metadata: { baseURL: 'http://192.168.1.5:8083/v1' }
     });
   });
 
