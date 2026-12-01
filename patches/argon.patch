@@ -1192,6 +1192,214 @@ index 0000000..f36c700
 +	}
 +	t.Fatal("没有记录这次请求")
 +}
+diff --git a/internal/app/cite_tool_test.go b/internal/app/cite_tool_test.go
+new file mode 100644
+index 0000000..a958524
+--- /dev/null
++++ b/internal/app/cite_tool_test.go
+@@ -0,0 +1,202 @@
++package app
++
++import (
++	"encoding/json"
++	"strconv"
++	"strings"
++	"testing"
++)
++
++func TestStripCiteMarkersMatchesPlugin(t *testing.T) {
++	reply := "已将网页保存到本地，并在默认浏览器中打开了预览[cite: 1]：\n\n- **路径**：`/tmp/a.html` [cite: 1, 2]\n- [cite_start]按钮可随时切换[cite: 3]。"
++	clean := "已将网页保存到本地，并在默认浏览器中打开了预览：\n\n- **路径**：`/tmp/a.html`\n- 按钮可随时切换。"
++	if got := stripCiteMarkers(reply); got != clean {
++		t.Fatalf("got %q", got)
++	}
++	if got := stripCiteMarkers("a[cite:12]b [cite_end]c"); got != "ab c" {
++		t.Fatalf("got %q", got)
++	}
++	same := "see [1] and [citation] and [cite: x]"
++	if got := stripCiteMarkers(same); got != same {
++		t.Fatalf("non-marker changed: %q", got)
++	}
++	escaped := `{"command":"echo \[cite: 1]"}`
++	if got := stripCiteMarkers(escaped); got != escaped {
++		t.Fatalf("escaped marker changed: %q", got)
++	}
++	if got := stripCiteMarkers(`{"command":"echo [cite: 1]"}`); got != `{"command":"echo"}` {
++		t.Fatalf("in-string marker: %q", got)
++	}
++	if stripCiteMarkers(stripCiteMarkers(reply)) != clean {
++		t.Fatal("strip is not idempotent")
++	}
++}
++
++func TestHoldTrailingCitePartial(t *testing.T) {
++	cases := []struct{ in, want string }{
++		{"array[ci", "array"},
++		{"hello [cite", "hello"},
++		{"x[0]", "x[0]"},
++		{"see [city]", "see [city]"},
++		{"use [", "use"},
++		{"plain sentence", "plain sentence"},
++		{"[cite_sta", ""},
++	}
++	for _, c := range cases {
++		if got := holdTrailingCitePartial(c.in); got != c.want {
++			t.Errorf("hold(%q) = %q, want %q", c.in, got, c.want)
++		}
++	}
++}
++
++// 引用标记落在 ```tool_call``` 里面或紧贴围栏时，以前 json.Unmarshal 失败，
++// 围栏被剥空，callGemini 报 unparseable tool_call。标记先剥掉就能解析。
++func TestParseToolCallsWithCiteMarkers(t *testing.T) {
++	plain := "```tool_call\n{\"name\": \"bash\", \"arguments\": {\"command\": \"ls\"}}\n```"
++	text, calls := parseToolCalls(plain)
++	if text != "" || len(calls) != 1 || calls[0].Function.Name != "bash" || calls[0].Function.Arguments != `{"command":"ls"}` {
++		t.Fatalf("well-formed call without cites: text=%q calls=%+v", text, calls)
++	}
++
++	cited := "[cite_start]好的 [cite: 1]\n```tool_call\n[cite_start]{\"name\": \"bash\"[cite: 2], \"arguments\": {\"command\": \"ls\"}}[cite: 1, 2]\n```[cite: 3]\n[cite_end]"
++	text, calls = parseToolCalls(cited)
++	if text != "好的" || len(calls) != 1 || calls[0].Function.Name != "bash" || calls[0].Function.Arguments != `{"command":"ls"}` {
++		t.Fatalf("cited call: text=%q calls=%+v", text, calls)
++	}
++
++	adjacent := "```tool_call[cite_start]\n{\"name\":\"bash\",\"arguments\":{\"command\":\"pwd\"}}\n```[cite: 4]"
++	text, calls = parseToolCalls(adjacent)
++	if text != "" || len(calls) != 1 || calls[0].Function.Name != "bash" || calls[0].Function.Arguments != `{"command":"pwd"}` {
++		t.Fatalf("adjacent cite: text=%q calls=%+v", text, calls)
++	}
++
++	// 标记在 JSON 前面时，不剥的话 toolFenceEnd 会退回第一个 ```，把参数里的代码块当成闭合。
++	fenced := "```tool_call\n[cite_start]{\"name\":\"write_file\",\"arguments\":{\"content\":\"```bash\\necho hi\\n```\"}}\n```"
++	text, calls = parseToolCalls(fenced)
++	if text != "" || len(calls) != 1 || calls[0].Function.Name != "write_file" {
++		t.Fatalf("cite before fenced args: text=%q calls=%+v", text, calls)
++	}
++	var args map[string]string
++	if err := json.Unmarshal([]byte(calls[0].Function.Arguments), &args); err != nil {
++		t.Fatal(err)
++	}
++	if args["content"] != "```bash\necho hi\n```" {
++		t.Fatalf("content = %q", args["content"])
++	}
++
++	done := toolCallComplete(toolsFixture("bash"))
++	if done == nil || !done(cited) || !done(adjacent) || !done(plain) {
++		t.Fatal("toolCallComplete rejected a cited or plain bash call")
++	}
++	if done("```tool_call\n[cite: 1]\n{\"name\": \"bash\", \"arguments\": {\"command\": \"ls\"}}") {
++		t.Fatal("unclosed fence completed")
++	}
++	if done("```tool_call\n{\"name\": \"rm_rf\", \"arguments\": {}}[cite: 1]\n```") {
++		t.Fatal("unknown function completed")
++	}
++}
++
++func TestCitedToolCallStreamsBeforeParse(t *testing.T) {
++	frames := []string{
++		"[cite_start]写一下 [ci",
++		"[cite_start]写一下 [cite: 1]\n```tool_call\n{\"name\":\"bash\",\"arguments\":{\"command\":\"ls\"}}[cite: 2]\n",
++		"[cite_start]写一下 [cite: 1]\n```tool_call\n{\"name\":\"bash\",\"arguments\":{\"command\":\"ls\"}}[cite: 2]\n```\n好了[cite_end]",
++	}
++	done := toolCallComplete(toolsFixture("bash"))
++	if done(frames[0]) || done(frames[1]) || !done(frames[2]) {
++		t.Fatal("early completion did not follow the closed fence")
++	}
++	var tracker deltaTracker
++	var sent strings.Builder
++	gate := newToolFenceGate(func(s string) { sent.WriteString(s) })
++	for _, frame := range frames {
++		if delta := tracker.Push(frame); delta != "" {
++			gate.Push(delta)
++		}
++	}
++	cleaned := cleanGeminiText(frames[len(frames)-1])
++	if tracker.emitted != cleaned || !done(tracker.emitted) {
++		t.Fatalf("emitted text is not the cleaned complete call: %q", tracker.emitted)
++	}
++	final, calls := parseToolCalls(cleaned)
++	if len(calls) != 1 || calls[0].Function.Name != "bash" || calls[0].Function.Arguments != `{"command":"ls"}` {
++		t.Fatalf("parsed %+v text %q", calls, final)
++	}
++	if strings.TrimSpace(sent.String()) != final {
++		t.Fatalf("sent %q final %q", sent.String(), final)
++	}
++	if strings.Contains(sent.String(), "cite") || strings.Contains(final, "cite") {
++		t.Fatalf("cite leaked into sent %q final %q", sent.String(), final)
++	}
++}
++
++func TestDeltaTrackerCitePartialStaysPrefix(t *testing.T) {
++	frames := []string{"看看 [ci", "看看 [cite: 1] 文件"}
++	var got string
++	var tracker deltaTracker
++	for _, frame := range frames {
++		got += tracker.Push(frame)
++	}
++	final := cleanGeminiText(frames[len(frames)-1])
++	if got != final || final != "看看 文件" {
++		t.Fatalf("got %q final %q", got, final)
++	}
++
++	var held deltaTracker
++	held.Push("array[ci")
++	full := cleanGeminiText("array[ci")
++	if held.emitted != "array" || full != "array[ci" {
++		t.Fatalf("emitted %q full %q", held.emitted, full)
++	}
++	if rest := remainingOf(full, held.emitted); rest != "[ci" {
++		t.Fatalf("remaining %q", rest)
++	}
++}
++
++func TestUnparseableToolCallDiagnosticOmitsBody(t *testing.T) {
++	secret := "SECRET_TOOL_BODY_991"
++	globalLogBuffer.Clear()
++	bad := "```tool_call\n{\"name\": " + secret + "}\n```"
++	text, calls, diags := parseToolCallsDiag(bad)
++	if text != "" || len(calls) != 0 || len(diags) != 1 {
++		t.Fatalf("bad fence: text=%q calls=%d diags=%+v", text, len(calls), diags)
++	}
++	msg := unparseableToolCallError(235611, diags).Error()
++	if strings.Contains(msg, secret) || strings.Contains(diags[0].Detail, secret) {
++		t.Fatalf("diagnostic leaked the fence body: %s", msg)
++	}
++	if !strings.Contains(msg, "raw 235611 bytes") || !strings.HasPrefix(diags[0].Detail, "json.SyntaxError at offset ") {
++		t.Fatalf("diagnostic = %s", msg)
++	}
++	if diags[0].BodyBytes <= 0 || diags[0].BodyBytes >= 235611 {
++		t.Fatalf("body length %d should be the fence body, not the raw reply", diags[0].BodyBytes)
++	}
++	if !strings.Contains(msg, "body "+strconv.Itoa(diags[0].BodyBytes)+" bytes") {
++		t.Fatalf("error missing fence length: %s", msg)
++	}
++	logs := globalLogBuffer.Query(LogFilter{Tail: 20, Source: "tool"})
++	if len(logs) == 0 {
++		t.Fatal("failed fence was not logged")
++	}
++	for _, entry := range logs {
++		if strings.Contains(entry.Message, secret) || strings.Contains(entry.Raw, secret) {
++			t.Fatalf("log leaked the fence body: %s", entry.Raw)
++		}
++	}
++	if !strings.Contains(logs[len(logs)-1].Message, diags[0].Detail) {
++		t.Fatalf("log missing diag: %s", logs[len(logs)-1].Message)
++	}
++
++	_, _, diags = parseToolCallsDiag("```tool_call\nnull\n```")
++	if len(diags) != 1 || diags[0].Detail != "json null" || diags[0].BodyBytes != len("null") {
++		t.Fatalf("null fence: %+v", diags)
++	}
++	_, _, diags = parseToolCallsDiag("```tool_call\n{\"arguments\":{\"command\":\"" + secret + "\"}}\n```")
++	if len(diags) != 1 || diags[0].Detail != "missing tool name" || strings.Contains(formatToolFenceDiags(diags), secret) {
++		t.Fatalf("missing name: %+v", diags)
++	}
++	_, _, diags = parseToolCallsDiag("```tool_call\n[]\n```")
++	if len(diags) != 1 || !strings.HasPrefix(diags[0].Detail, "json.UnmarshalTypeError at offset ") || strings.Contains(diags[0].Detail, "[]") {
++		t.Fatalf("array fence: %+v", diags)
++	}
++}
 diff --git a/internal/app/client.go b/internal/app/client.go
 index 287d1f0..040b030 100644
 --- a/internal/app/client.go
@@ -1541,7 +1749,7 @@ index 97995a2..ba03140 100644
 +	return promptParts{body: parts}.join()
  }
 diff --git a/internal/app/conversation.go b/internal/app/conversation.go
-index d88e3ef..6696bc6 100644
+index d88e3ef..9864d01 100644
 --- a/internal/app/conversation.go
 +++ b/internal/app/conversation.go
 @@ -1,6 +1,7 @@
@@ -1658,6 +1866,26 @@ index d88e3ef..6696bc6 100644
  		// 新会话的号取不到 XSRF（convXSRF 里已记过失败）：排除它，换下一个号。
  		var unusable *convAccountUnusableError
  		if fresh && errors.As(err, &unusable) && unusable.AccountID > 0 {
+@@ -557,14 +585,18 @@ func callGeminiConv(messages []map[string]interface{}, mc ModelConfig,
+ 	}
+ 	text := extractResponseText(res.Raw)
+ 	var toolCalls []ToolCall
++	var fenceDiags []toolFenceDiag
+ 	if len(tools) > 0 {
+-		text, toolCalls = parseToolCalls(text)
++		text, toolCalls, fenceDiags = parseToolCallsDiag(text)
+ 	}
+ 	// 文本模型被上游切去生图 / 音乐（#105）：产物附在正文后面，续接历史也按这份正文记。
+ 	if len(res.Artifacts) > 0 {
+ 		text = appendArtifactMarkdown(text, res.Artifacts)
+ 	}
+ 	if text == "" && len(toolCalls) == 0 {
++		if len(fenceDiags) > 0 {
++			return "", nil, res, unparseableToolCallError(len(res.Raw), fenceDiags)
++		}
+ 		return "", nil, res, fmt.Errorf("upstream returned no content frame (raw %d bytes)", len(res.Raw))
+ 	}
+ 	// Save the exact logical assistant turn, including tool calls. Only the new
 diff --git a/internal/app/conversation_test.go b/internal/app/conversation_test.go
 index 4cf9098..dee487d 100644
 --- a/internal/app/conversation_test.go
@@ -1811,7 +2039,7 @@ index 3ceacc7..ddc1558 100644
  	if extractSAPISID(a.Cookie) == "" {
  		detail += "，但缺 SAPISID（算不出授权头，部分接口会被当匿名）"
 diff --git a/internal/app/gemini.go b/internal/app/gemini.go
-index 4e0c143..b342b72 100644
+index 4e0c143..289ad46 100644
 --- a/internal/app/gemini.go
 +++ b/internal/app/gemini.go
 @@ -15,6 +15,7 @@ import (
@@ -1822,7 +2050,20 @@ index 4e0c143..b342b72 100644
  	"time"
  
  	fhttp "github.com/bogdanfinn/fhttp"
-@@ -471,7 +472,7 @@ func (e *pinnedAccountError) Unwrap() error { return e.Err }
+@@ -437,8 +438,11 @@ func releaseSlot(proxyID int64) {
+ type deltaTracker struct{ emitted string }
+ 
+ // Push 吃进一帧的累积全文，返回相对上一次的增量；没有新增或无法安全 diff 时返回 ""。
++// 末尾还没写完的引用标记先扣住：下一帧补成 [cite: n] 后整段会被剥掉，如果半截已经发出去，
++// 新文本就不再是已发出内容的前缀，后面的工具围栏也就送不进闸门。扣住的半截由最终文本经
++// remainingText 补上。
+ func (d *deltaTracker) Push(fullText string) string {
+-	cleaned := cleanGeminiText(fullText)
++	cleaned := holdTrailingCitePartial(cleanGeminiText(fullText))
+ 	if len(cleaned) <= len(d.emitted) || !strings.HasPrefix(cleaned, d.emitted) {
+ 		return ""
+ 	}
+@@ -471,7 +475,7 @@ func (e *pinnedAccountError) Unwrap() error { return e.Err }
  // 自己做。一旦已经吐过内容就不再重试——重试会让客户端收到重复文本。
  func streamGenerate(prompt, latest string, mc ModelConfig,
  	onDelta, onReasoning func(string)) (*StreamResult, error) {
@@ -1831,7 +2072,7 @@ index 4e0c143..b342b72 100644
  }
  
  // fileRef 是一个已上传附件的引用。
-@@ -486,15 +487,23 @@ type fileRef struct {
+@@ -486,15 +490,23 @@ type fileRef struct {
  //
  // 附件填 inner[0][3]，形状 [[[ref, 1], "文件名"], …]。附件只在登录态可用：
  // 匿名能把文件传上去，但对话里一引用就被服务端回 1100。
@@ -1858,7 +2099,7 @@ index 4e0c143..b342b72 100644
  		var exhausted *ModelDowngradedError
  		if try > 0 && errors.As(nextErr, &exhausted) && exhausted.Reported == "" {
  			// 换号时已经没号可挑：报上一个号真实的降级（带自报模型名），补上解冻时间
-@@ -512,8 +521,8 @@ func streamGenerateWithFiles(prompt, latest string, mc ModelConfig, pending []pe
+@@ -512,8 +524,8 @@ func streamGenerateWithFiles(prompt, latest string, mc ModelConfig, pending []pe
  	return res, err
  }
  
@@ -1869,7 +2110,7 @@ index 4e0c143..b342b72 100644
  	var files []fileRef
  
  	// 先挑号，再按它上次绑的出口挑代理 —— 同一个账号要尽量固定从同一个 IP 出去，
-@@ -523,6 +532,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -523,6 +535,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  	// 不发请求，真正发请求的是下面的 getXSRF，它在拿到 slot 之后。
  	// #20 匿名优先：不需要登录态能力时不占用 cookie 账号，走匿名省额度（见 anonFirstEligible）。
  	// 带附件（图/视频）时不能走匿名——下面 uploadBytes 那段会因 cookieStr=="" 直接报错。
@@ -1879,7 +2120,7 @@ index 4e0c143..b342b72 100644
  	var acct *CookieAccount
  	skip := exclude
  	if mc.PinAccountID > 0 {
-@@ -599,6 +611,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -599,6 +614,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  	// 每个号只给一次「轮转后重试」的机会，避免在一个请求里反复打 accounts.google.com
  	rotatedOnce := map[int64]bool{}
  	for acct != nil && len(tried) < maxCookieTries {
@@ -1889,7 +2130,7 @@ index 4e0c143..b342b72 100644
  		tried[acct.ID] = true
  		// 归属先记上：这一轮失败了也留痕，面板上看得出是哪个号在坏
  		cookieID, cookieLabel = acct.ID, accountDisplayName(acct)
-@@ -700,7 +715,10 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -700,7 +718,10 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  		}
  		nImg, nVid := 0, 0
  		for _, u := range pending {
@@ -1901,7 +2142,7 @@ index 4e0c143..b342b72 100644
  			if uerr != nil {
  				return attrib(fmt.Errorf("上传附件 %s 失败: %w", u.Name, uerr))
  			}
-@@ -717,7 +735,10 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -717,7 +738,10 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  	// prompt 超长时转成文本附件。要等挑完号和出口才能做：上传要 cookie，
  	// 而且必须走跟正式请求同一个出口。
  	budget := rtCfg().MaxPromptBytes
@@ -1913,7 +2154,7 @@ index 4e0c143..b342b72 100644
  		return attrib(ferr)
  	} else if used {
  		prompt = p
-@@ -850,49 +871,27 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -850,49 +874,27 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  	xsrfRetried := false // XSRF 自愈只做一次，避免死循环
  	t0 := time.Now()
  
@@ -1975,7 +2216,7 @@ index 4e0c143..b342b72 100644
  		var statusCode int
  		var raw []byte
  		var ttfb int64
-@@ -900,9 +899,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -900,9 +902,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  		var err error
  		if useWC {
  			wcReq.Cookie = cookieStr
@@ -1987,7 +2228,7 @@ index 4e0c143..b342b72 100644
  		}
  		if len(setCookie) > 0 && cookieID > 0 {
  			if merged := mergeSetCookie(cookieStr, setCookie); merged != cookieStr {
-@@ -910,6 +909,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -910,6 +912,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  				updateAccountCookie(cookieID, merged)
  			}
  		}
@@ -1995,7 +2236,7 @@ index 4e0c143..b342b72 100644
  		// 降级不是出口或 cookie 的错，也不该重试：同一个号再发一次还是降级。
  		var mde *ModelDowngradedError
  		if errors.As(err, &mde) {
-@@ -921,14 +921,15 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -921,14 +924,15 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  			return res, err
  		}
  		if err != nil {
@@ -2016,7 +2257,7 @@ index 4e0c143..b342b72 100644
  				break
  			}
  			if !retryAfterTimeout(err) {
-@@ -937,7 +938,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -937,7 +941,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  			}
  			if attempt < rtCfg().RetryAttempts-1 {
  				logf("retry %d/%d: %v", attempt+1, rtCfg().RetryAttempts, err)
@@ -2027,7 +2268,7 @@ index 4e0c143..b342b72 100644
  			}
  			continue
  		}
-@@ -966,7 +969,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -966,7 +972,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  				break
  			}
  			if attempt < rtCfg().RetryAttempts-1 {
@@ -2038,7 +2279,7 @@ index 4e0c143..b342b72 100644
  			}
  			continue
  		}
-@@ -994,7 +999,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -994,7 +1002,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  			}
  			if attempt < rtCfg().RetryAttempts-1 {
  				logf("retry %d/%d: 空响应（无内容帧，%d 字节）", attempt+1, rtCfg().RetryAttempts, len(raw))
@@ -2049,7 +2290,7 @@ index 4e0c143..b342b72 100644
  			}
  			continue
  		}
-@@ -1006,7 +1013,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -1006,7 +1016,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  			}
  			if attempt < rtCfg().RetryAttempts-1 {
  				logf("retry %d/%d: %v", attempt+1, rtCfg().RetryAttempts, lastErr)
@@ -2060,7 +2301,7 @@ index 4e0c143..b342b72 100644
  			}
  			continue
  		}
-@@ -1075,6 +1084,82 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -1075,6 +1087,82 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  	return attrib(lastErr)
  }
  
@@ -2143,7 +2384,7 @@ index 4e0c143..b342b72 100644
  // upstreamModelRe 匹配响应帧里服务端自报的模型显示名（帧的 [42] 位）。
  // 形如 ...,"fbb127bbb056c959",null,null,"3.6 Flash",true,...
  var upstreamModelRe = regexp.MustCompile(`\\"[0-9a-f]{16}\\",null,null,\\"([^"\\]{1,40})\\"`)
-@@ -1155,11 +1240,140 @@ func setAuthUserHeaders(h map[string]string, authuser int) {
+@@ -1155,11 +1243,140 @@ func setAuthUserHeaders(h map[string]string, authuser int) {
  // 实测号活一两小时就失效 —— 所以这些必须收下来并写回账号。
  func doGeminiRequest(endpoint, body string, headers map[string]string, proxyURL string,
  	onLine func(string) error) (int, []byte, int64, []string, error) {
@@ -2285,7 +2526,7 @@ index 4e0c143..b342b72 100644
  		if err != nil {
  			return 0, nil, 0, nil, err
  		}
-@@ -1167,21 +1381,21 @@ func doGeminiRequest(endpoint, body string, headers map[string]string, proxyURL
+@@ -1167,21 +1384,21 @@ func doGeminiRequest(endpoint, body string, headers map[string]string, proxyURL
  		for k, v := range headers {
  			req.Header.Set(k, v)
  		}
@@ -2312,7 +2553,7 @@ index 4e0c143..b342b72 100644
  	if err != nil {
  		return 0, nil, 0, nil, err
  	}
-@@ -1189,15 +1403,15 @@ func doGeminiRequest(endpoint, body string, headers map[string]string, proxyURL
+@@ -1189,15 +1406,15 @@ func doGeminiRequest(endpoint, body string, headers map[string]string, proxyURL
  	for k, v := range headers {
  		req.Header.Set(k, v)
  	}
@@ -2332,6 +2573,29 @@ index 4e0c143..b342b72 100644
  	}
  	return resp.StatusCode, raw, ttfb, resp.Header.Values("Set-Cookie"), nil
  }
+@@ -1535,7 +1752,8 @@ func extractResponseText(raw string) string {
+ 				// 整条回复都是代码执行产物（问数学/算式时模型直接跑代码），清洗后被剥空。
+ 				// 别返回空——那样 callGemini 会当"无内容帧"报 502，用户看到的是调用失败。
+ 				// 回退：只把 ?code_reference/stdout 标记去掉、保留代码和结果，当普通代码块给。
+-				cleaned = strings.TrimSpace(codeMarkerRe.ReplaceAllString(texts[i], "```$1"))
++				// 引用标记同样剥掉，避免只剩 [cite: n] 时又被当成有正文。
++				cleaned = strings.TrimSpace(stripCiteMarkers(codeMarkerRe.ReplaceAllString(texts[i], "```$1")))
+ 			}
+ 			return cleaned
+ 		}
+@@ -1549,8 +1767,11 @@ var codeArtifactRe = regexp.MustCompile("(?s)```(?:python|javascript|text)\\?cod
+ // 用于清洗后为空时的回退：把标记降级成普通 ```python，保留代码/结果不整条清空。
+ var codeMarkerRe = regexp.MustCompile("```(python|javascript|text)\\?code_(?:reference|stdout)&code_event_index=\\d+")
+ 
++// cleanGeminiText 去掉代码执行产物，再去掉 Gemini 网页的引用标记。
++// 流式增量、最终正文和思考链都走这里，toolFenceEnd 看到的文本才不会带 [cite_start] / [cite: n]。
++// 标记规则与插件 lib/cite.mjs 一致；插件仍会再剥一次，旧后端也不会把标记交给客户端。
+ func cleanGeminiText(text string) string {
+-	return strings.TrimSpace(codeArtifactRe.ReplaceAllString(text, ""))
++	return strings.TrimSpace(stripCiteMarkers(codeArtifactRe.ReplaceAllString(text, "")))
+ }
+ 
+ func truncate(s string, n int) string {
 diff --git a/internal/app/gemini_api.go b/internal/app/gemini_api.go
 index 271e036..960e5cb 100644
 --- a/internal/app/gemini_api.go
@@ -2924,7 +3188,7 @@ index acb1131..a8bab02 100644
  		return nil, err
  	}
 diff --git a/internal/app/messages.go b/internal/app/messages.go
-index 1bd5bb4..3d473c4 100644
+index 1bd5bb4..2fd79df 100644
 --- a/internal/app/messages.go
 +++ b/internal/app/messages.go
 @@ -49,8 +49,50 @@ type ToolCallFunction struct {
@@ -3072,7 +3336,180 @@ index 1bd5bb4..3d473c4 100644
  }
  
  func contentToString(content interface{}) string {
-@@ -511,6 +553,45 @@ func argsObject(v interface{}) (string, bool) {
+@@ -321,6 +363,9 @@ func (g *toolFenceGate) send(s string) {
+ // Push 吃进一段增量文本，把确定不在围栏里的部分立刻发出去。
+ func (g *toolFenceGate) Push(delta string) {
+ 	g.buf += delta
++	// 引用标记先剥掉再交给 toolFenceEnd。标记贴在 JSON 前时解码失败，闭合判断会退回
++	// 「第一个 ```」，参数里的代码块就会把这次调用截断。
++	g.buf = stripCiteMarkers(g.buf)
+ 	for {
+ 		if g.inFence {
+ 			_, next, ok := toolFenceEnd(g.buf, false)
+@@ -400,12 +445,82 @@ func toolFenceEnd(s string, final bool) (body, next int, ok bool) {
+ 	return from + j, from + j + len(toolFenceClose), true
+ }
+ 
++// citeMarkerRe 与插件 lib/cite.mjs 的 stripCites 同一条规则：[cite: n] / [cite: n, m]
++// 连同前面的空格或制表符一起去掉，[cite_start] / [cite_end] 本身去掉、不吃前面的空白。
++var citeMarkerRe = regexp.MustCompile(`[ \t]*\[cite:\s*\d+(?:\s*,\s*\d+)*\s*\]|\[cite_(?:start|end)\]`)
++
++// citePartialRe 是可能被下一帧补成标记的尾巴（同 CiteFilter 的 PARTIAL）。零宽匹配忽略。
++var citePartialRe = regexp.MustCompile(`[ \t]*(?:\[(?:c(?:i(?:t(?:e(?:_(?:s(?:t(?:a(?:r(?:t)?)?)?)?|e(?:n(?:d)?)?)?|:[\d,\s]*)?)?)?)?)?)?$`)
++
++// stripCiteMarkers 去掉完整的引用标记。紧挨在 `[` 前面的奇数个反斜杠视为转义，留着不剥，
++// 避免把 JSON 字符串里的 `\[` 吃掉后把后面的引号拼坏。
++func stripCiteMarkers(s string) string {
++	locs := citeMarkerRe.FindAllStringIndex(s, -1)
++	if len(locs) == 0 {
++		return s
++	}
++	var b strings.Builder
++	b.Grow(len(s))
++	prev := 0
++	stripped := false
++	for _, loc := range locs {
++		if citeBracketEscaped(s, loc[0], loc[1]) {
++			continue
++		}
++		b.WriteString(s[prev:loc[0]])
++		prev = loc[1]
++		stripped = true
++	}
++	if !stripped {
++		return s
++	}
++	b.WriteString(s[prev:])
++	return b.String()
++}
++
++// holdTrailingCitePartial 扣住末尾可能还没写完的引用标记，让下一帧剥掉完整标记后
++// 仍是已发出文本的前缀。零宽匹配（普通句子的结尾）不动。
++func holdTrailingCitePartial(s string) string {
++	loc := citePartialRe.FindStringIndex(s)
++	if loc == nil || loc[0] == loc[1] {
++		return s
++	}
++	return s[:loc[0]]
++}
++
++func citeBracketEscaped(s string, start, end int) bool {
++	rel := strings.IndexByte(s[start:end], '[')
++	if rel < 0 {
++		return false
++	}
++	n := 0
++	for i := start + rel - 1; i >= 0 && s[i] == '\\'; i-- {
++		n++
++	}
++	return n%2 == 1
++}
++
++// toolFenceDiag 是一次围栏解析失败的脱敏记录：只有围栏体长度和错误类型/偏移，没有正文。
++type toolFenceDiag struct {
++	BodyBytes int
++	Detail    string
++}
++
+ // parseToolCalls extracts ```tool_call``` blocks. Returns clean text + tool_calls.
+ //
+ // 围栏内不强求前后换行——模型有时吐 ```tool_call\n{...}\n```、有时一行内；内容交给
+ // JSON 解析。闭合位置见 toolFenceEnd。解析不出的围栏也从正文里去掉，未闭合的原样留下。
+ func parseToolCalls(text string) (string, []ToolCall) {
++	text, calls, _ := parseToolCallsDiag(text)
++	return text, calls
++}
++
++// parseToolCallsDiag 同 parseToolCalls，并带回解析失败的围栏诊断。
++// 引用标记在 toolFenceEnd 之前去掉，否则标记落在围栏里时 JSON 解码失败、围栏被剥空。
++func parseToolCallsDiag(text string) (string, []ToolCall, []toolFenceDiag) {
++	text = stripCiteMarkers(text)
+ 	var toolCalls []ToolCall
++	var diags []toolFenceDiag
+ 	var clean strings.Builder
+ 	rest := text
+ 	for {
+@@ -420,12 +535,16 @@ func parseToolCalls(text string) (string, []ToolCall) {
+ 		}
+ 		clean.WriteString(rest[:i])
+ 		rest = after[next:]
++		payload := strings.TrimSpace(after[:body])
+ 		var raw map[string]interface{}
+-		if err := json.Unmarshal([]byte(strings.TrimSpace(after[:body])), &raw); err != nil || raw == nil {
++		err := json.Unmarshal([]byte(payload), &raw)
++		if err != nil || raw == nil {
++			noteToolFenceFailure(recordToolFenceFailure(&diags, len(payload), describeToolJSONError(err)))
+ 			continue
+ 		}
+ 		name := toolCallName(raw)
+ 		if name == "" {
++			noteToolFenceFailure(recordToolFenceFailure(&diags, len(payload), "missing tool name"))
+ 			continue
+ 		}
+ 		toolCalls = append(toolCalls, ToolCall{
+@@ -438,7 +557,60 @@ func parseToolCalls(text string) (string, []ToolCall) {
+ 		})
+ 	}
+ 	clean.WriteString(rest)
+-	return strings.TrimSpace(clean.String()), toolCalls
++	return strings.TrimSpace(clean.String()), toolCalls, diags
++}
++
++func recordToolFenceFailure(diags *[]toolFenceDiag, bodyBytes int, detail string) toolFenceDiag {
++	d := toolFenceDiag{BodyBytes: bodyBytes, Detail: detail}
++	*diags = append(*diags, d)
++	return d
++}
++
++// noteToolFenceFailure 把失败记进系统日志。detail 只有错误类型和偏移，调用方不得把围栏正文传进来。
++func noteToolFenceFailure(d toolFenceDiag) {
++	logf("[tool] fence parse failed: body %d bytes; %s", d.BodyBytes, d.Detail)
++}
++
++// describeToolJSONError 只留类型和偏移。json 错误的 Error() 文本不返回：有的实现会带上输入片段。
++func describeToolJSONError(err error) string {
++	if err == nil {
++		return "json null"
++	}
++	var syn *json.SyntaxError
++	if errors.As(err, &syn) {
++		return fmt.Sprintf("json.SyntaxError at offset %d", syn.Offset)
++	}
++	var ute *json.UnmarshalTypeError
++	if errors.As(err, &ute) {
++		return fmt.Sprintf("json.UnmarshalTypeError at offset %d", ute.Offset)
++	}
++	return fmt.Sprintf("%T", err)
++}
++
++// formatToolFenceDiags 把失败围栏收成一条可放进错误响应的说明，不含正文。
++func formatToolFenceDiags(diags []toolFenceDiag) string {
++	if len(diags) == 0 {
++		return "no fence detail"
++	}
++	const maxDiags = 3
++	n := len(diags)
++	if n > maxDiags {
++		n = maxDiags
++	}
++	parts := make([]string, 0, n)
++	for i := 0; i < n; i++ {
++		d := diags[i]
++		parts = append(parts, fmt.Sprintf("fence %d: body %d bytes, %s", i+1, d.BodyBytes, d.Detail))
++	}
++	s := strings.Join(parts, "; ")
++	if extra := len(diags) - n; extra > 0 {
++		s += fmt.Sprintf("; +%d more", extra)
++	}
++	return s
++}
++
++func unparseableToolCallError(rawBytes int, diags []toolFenceDiag) error {
++	return fmt.Errorf("upstream reply had only an unparseable tool_call block (raw %d bytes; %s)", rawBytes, formatToolFenceDiags(diags))
+ }
+ 
+ // toolCallNameKeys 是模型写工具名时用过的键。
+@@ -511,6 +683,47 @@ func argsObject(v interface{}) (string, bool) {
  	return string(b), true
  }
  
@@ -3098,6 +3535,8 @@ index 1bd5bb4..3d473c4 100644
 +		return nil
 +	}
 +	return func(text string) bool {
++		// 跟 parseToolCalls 一样，先剥引用标记再看围栏，否则标记会让提前收尾判失败。
++		text = stripCiteMarkers(text)
 +		i := strings.Index(text, toolFenceOpen)
 +		if i < 0 {
 +			return false
@@ -3119,7 +3558,7 @@ index 1bd5bb4..3d473c4 100644
  // 返回 (mode, forcedName)：mode ∈ {"auto","none","required"}；
  // forcedName 非空表示客户端点名了某个函数。
 diff --git a/internal/app/server.go b/internal/app/server.go
-index 5f70daa..a972cda 100644
+index 5f70daa..e9d3f40 100644
 --- a/internal/app/server.go
 +++ b/internal/app/server.go
 @@ -1,6 +1,7 @@
@@ -3156,7 +3595,26 @@ index 5f70daa..a972cda 100644
  	if err != nil {
  		// res 非 nil：失败时它只带归属（哪个号 / 哪个出口），给 recordRequest 用
  		return "", nil, res, err
-@@ -282,7 +284,7 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
+@@ -181,14 +183,16 @@ func callGemini(prompt, latest string, mc ModelConfig, tools []map[string]interf
+ 		return "", nil, res, fmt.Errorf("upstream returned no content frame (raw %d bytes)", len(res.Raw))
+ 	}
+ 	var toolCalls []ToolCall
++	var fenceDiags []toolFenceDiag
+ 	if len(tools) > 0 {
+-		text, toolCalls = parseToolCalls(text)
++		text, toolCalls, fenceDiags = parseToolCallsDiag(text)
+ 	}
+ 	// 回复只有一个解析不了的 ```tool_call``` 围栏（JSON 写坏 / 没有工具名）时，
+ 	// parseToolCalls 剥掉围栏后正文为空、也没有调用。跟 callGeminiConv 一样报错，
+ 	// 不能回 200 + content:null 且不带 tool_calls —— 客户端看不出请求其实失败了。
++	// 诊断只带围栏体长度和 json 错误类型/偏移，不带正文。
+ 	if text == "" && len(toolCalls) == 0 {
+-		return "", nil, res, fmt.Errorf("upstream reply had only an unparseable tool_call block (raw %d bytes)", len(res.Raw))
++		return "", nil, res, unparseableToolCallError(len(res.Raw), fenceDiags)
+ 	}
+ 	return text, toolCalls, res, nil
+ }
+@@ -282,7 +286,7 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
  		return
  	}
  
@@ -3165,7 +3623,7 @@ index 5f70daa..a972cda 100644
  	if strings.TrimSpace(prompt) == "" && len(images) == 0 {
  		writeJSON(w, 400, map[string]interface{}{"error": map[string]string{"message": "empty prompt"}})
  		return
-@@ -322,12 +324,15 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
+@@ -322,12 +326,15 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
  	var res *StreamResult
  	if rtCfg().MultiTurn && len(images) == 0 && modelCfg.Tool == 0 {
  		// 多轮：按历史前缀识别续接，命中就只发新消息、历史留服务端。带 tools 也走这条。
@@ -3183,7 +3641,7 @@ index 5f70daa..a972cda 100644
  		mde, downgraded := err.(*ModelDowngradedError)
  		status := 502
  		if downgraded {
-@@ -418,6 +423,21 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
+@@ -418,6 +425,21 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
  	})
  }
  
@@ -3205,7 +3663,7 @@ index 5f70daa..a972cda 100644
  // usageOf 是 buildUsageWithReasoning 的便捷包装，res 可能为 nil。
  func usageOf(prompt, text string, res *StreamResult) map[string]int {
  	r := ""
-@@ -521,7 +541,7 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
+@@ -521,7 +543,7 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
  		return
  	}
  
@@ -3214,7 +3672,7 @@ index 5f70daa..a972cda 100644
  	if strings.TrimSpace(prompt) == "" && len(images) == 0 {
  		writeJSON(w, 400, map[string]interface{}{"error": map[string]string{"message": "empty input"}})
  		return
-@@ -624,12 +644,15 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
+@@ -624,12 +646,15 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
  	var toolCalls []ToolCall
  	var res *StreamResult
  	if rtCfg().MultiTurn && len(images) == 0 && modelCfg.Tool == 0 {
