@@ -1161,6 +1161,82 @@ describe('AI Studio Plugin & Models Unit Tests', () => {
     }
   });
 
+  it('a signed-in restricted or region-blocked account is explained instead of asking to enable it', async () => {
+    const setup = standInSetup('managed-key');
+    const verifyMessage = 'Google 要求先验证该账户才能继续使用 Gemini API，在官网完成账户验证，官网跳转 https://aistudio.google.com/verify-account';
+    const blocked = [
+      { id: 'verify@example.com', label: 'verify@example.com', enabled: true, state: 'restricted', verification_required: true, message: verifyMessage },
+      { id: 'region@example.com', label: 'region@example.com', enabled: true, state: 'unavailable', message: 'Region not supported.' }
+    ];
+    const logged = [];
+    const origError = console.error;
+    console.error = (...args) => { logged.push(args.map(part => String(part)).join(' ')); };
+    try {
+      serverResponses['/api/status'] = (req, res) => {
+        res.writeHead(200, jsonHeaders);
+        res.end(JSON.stringify({
+          version: STUDIO_VERSION, state: 'STOPPED', running: false, ready: false,
+          accounts: { total: 2, ready: 0, busy: 0, cooldown: 0, auth_required: 0 }
+        }));
+      };
+      serverResponses['/api/accounts'] = (req, res) => {
+        if (req.method === 'POST') {
+          res.writeHead(202, jsonHeaders);
+          res.end(JSON.stringify({ task: { id: 't-blocked', kind: 'login', state: 'running', items: [{ label: 'verify@example.com', state: 'running' }] } }));
+          return;
+        }
+        res.writeHead(200, jsonHeaders);
+        res.end(JSON.stringify({ accounts: blocked }));
+      };
+      serverResponses['/api/accounts/tasks'] = {
+        status: 200, headers: jsonHeaders,
+        body: JSON.stringify({ tasks: [{ id: 't-blocked', kind: 'login', state: 'done', items: [{ label: 'verify@example.com', state: 'done' }] }] })
+      };
+      serverResponses['/api/accounts/tasks/t-blocked'] = { status: 204 };
+      serverResponses['/api/control/start'] = (req, res) => {
+        res.writeHead(400, jsonHeaders);
+        res.end(JSON.stringify({ error: { message: '请先启用一个可用账户' } }));
+      };
+
+      const from = serverRequests.length;
+      const plugin = await AIStudioPlugin({}, { studio: { baseURL: serverURL } });
+      const managedAuth = {
+        type: 'api',
+        key: 'managed-key',
+        metadata: { mode: 'studio', managed: true, baseURL: serverURL }
+      };
+      const kept = { 'gemini-4-argon': { id: 'gemini-4-argon', name: 'kept' } };
+      await assert.rejects(plugin.provider.models({ models: kept }, { auth: managedAuth }), err => {
+        assert.match(err.message, /verify@example.com/);
+        assert.match(err.message, /验证/);
+        assert.match(err.message, /Region not supported/);
+        assert.doesNotMatch(err.message, /请先启用一个可用账户/);
+        return true;
+      });
+      await assert.rejects(plugin.auth.loader(async () => managedAuth), /Region not supported/);
+
+      const oneClick = plugin.auth.methods[1];
+      const pending = await oneClick.authorize();
+      const signedIn = await pending.callback();
+      assert.equal(signedIn.type, 'success');
+      assert.equal(signedIn.metadata.account, 'verify@example.com');
+      await new Promise(resolve => setTimeout(resolve, 50));
+      const lines = logged.join('\n');
+      assert.match(lines, /could not start the local AI Studio service:.*Region not supported/s);
+      assert.match(lines, /generation did not start after sign-in:.*验证/s);
+      assert.doesNotMatch(lines, /请先启用一个可用账户/);
+      assert.equal(serverRequests.slice(from).some(request => request.method === 'POST' && request.url === '/api/control/start'), false);
+    } finally {
+      console.error = origError;
+      delete serverResponses['/api/status'];
+      delete serverResponses['/api/accounts'];
+      delete serverResponses['/api/accounts/tasks'];
+      delete serverResponses['/api/accounts/tasks/t-blocked'];
+      delete serverResponses['/api/control/start'];
+      setup.remove();
+    }
+  });
+
   const jsonHeaders = { 'Content-Type': 'application/json' };
   // fakeCamoufox puts where the service would have downloaded Camoufox an executable of its name
   // (and the version the service pins in its application.ini)
@@ -1962,6 +2038,8 @@ describe('AI Studio Plugin & Models Unit Tests', () => {
     ] });
     assert.deepEqual(accountUsage({ id: 'u', state: 'unavailable', message: 'proxy down' }, [], now), { user: 'u', error: '这个 Google 账号暂时不可用：proxy down', windows: [] });
     assert.deepEqual(accountUsage({ id: 'r', state: 'restricted', message: 'age requirement' }, [], now), { user: 'r', error: '这个 Google 账号服务受限：age requirement', windows: [] });
+    assert.match(accountUsage({ id: 'v', state: 'restricted', verification_required: true }, [], now).error, /服务受限：Google 要求先完成账户验证才能使用 Gemini API/);
+    assert.match(accountUsage({ id: 'g', state: 'unavailable', catalog_error: 'Region not supported.' }, [], now).error, /暂时不可用：Region not supported/);
 
     const restricted = poolUsage([{ id: 'r', label: 'r@x', state: 'restricted' }], [], now);
     assert.equal(restricted.user, 'r@x（1 个服务受限）');
@@ -1969,6 +2047,13 @@ describe('AI Studio Plugin & Models Unit Tests', () => {
     const unavailable = poolUsage([{ id: 'u', label: 'u@x', state: 'unavailable' }], [], now);
     assert.equal(unavailable.user, 'u@x（1 个暂时不可用）');
     assert.match(unavailable.error, /暂时都不可用/);
+    const blockedPool = poolUsage([
+      { id: 'v', label: 'v@x', state: 'restricted', verification_required: true, message: 'Google 要求先验证该账户才能继续使用 Gemini API' },
+      { id: 'g', label: 'g@x', state: 'unavailable', message: 'Region not supported.' }
+    ], [], now);
+    assert.match(blockedPool.error, /v@x 服务受限：Google 要求先验证该账户才能继续使用 Gemini API/);
+    assert.match(blockedPool.error, /g@x 暂时不可用：Region not supported/);
+    assert.doesNotMatch(blockedPool.error, /请先启用一个可用账户|管理页查看/);
   });
 
   it('10d. ACCOUNT_ORDER orders pool card and account selector, and MODEL_ACCOUNTS scopes model cooldowns and card lines', async () => {
