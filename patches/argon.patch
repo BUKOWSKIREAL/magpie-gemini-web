@@ -1541,7 +1541,7 @@ index 97995a2..ba03140 100644
 +	return promptParts{body: parts}.join()
  }
 diff --git a/internal/app/conversation.go b/internal/app/conversation.go
-index 35558ba..f4ea8b4 100644
+index d88e3ef..6696bc6 100644
 --- a/internal/app/conversation.go
 +++ b/internal/app/conversation.go
 @@ -1,6 +1,7 @@
@@ -1565,7 +1565,7 @@ index 35558ba..f4ea8b4 100644
  	p, slotOK, slotErr := acquireSlot(conv.proxyID)
  	if !slotOK {
  		return &StreamResult{}, slotErr
-@@ -385,12 +389,16 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
+@@ -387,12 +391,16 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
  	t0 := time.Now()
  	var lastErr error
  	for attempt := 0; attempt < rtCfg().RetryAttempts; attempt++ {
@@ -1583,7 +1583,7 @@ index 35558ba..f4ea8b4 100644
  		// 降级：同一个号重试还是降级，直接交给上层（见 gemini.go 同一处）。
  		var mde *ModelDowngradedError
  		if errors.As(err, &mde) {
-@@ -398,7 +406,21 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
+@@ -400,7 +408,21 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
  				UpstreamModel: mde.Reported, TotalMs: time.Since(t0).Milliseconds(),
  				Emitted: tracker.emitted, EmittedReasoning: rtracker.emitted}, err
  		}
@@ -1605,7 +1605,7 @@ index 35558ba..f4ea8b4 100644
  			if err == nil && statusCode == 200 {
  				lastErr = fmt.Errorf("续接无内容帧（会话可能已失效，raw %d 字节）", len(raw))
  			} else if err != nil {
-@@ -406,8 +428,10 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
+@@ -408,8 +430,10 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
  			} else {
  				lastErr = fmt.Errorf("upstream HTTP %d: %s", statusCode, truncate(string(raw), 160))
  			}
@@ -1618,7 +1618,7 @@ index 35558ba..f4ea8b4 100644
  				recordProxyResult(p.ID, false, lastErr.Error())
  			}
  			if tracker.emitted != "" || rtracker.emitted != "" {
-@@ -421,7 +445,9 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
+@@ -423,7 +447,9 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
  				if errors.Is(err, errUpstreamFailureReply) {
  					logf("retry %d/%d: %v", attempt+1, rtCfg().RetryAttempts, err)
  				}
@@ -1629,7 +1629,7 @@ index 35558ba..f4ea8b4 100644
  			}
  			continue
  		}
-@@ -433,7 +459,9 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
+@@ -435,7 +461,9 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
  			}
  			if attempt < rtCfg().RetryAttempts-1 {
  				logf("retry %d/%d: %v", attempt+1, rtCfg().RetryAttempts, lastErr)
@@ -1640,7 +1640,7 @@ index 35558ba..f4ea8b4 100644
  			}
  			continue
  		}
-@@ -476,7 +504,7 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
+@@ -478,7 +506,7 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
  //   - 没命中 → 新建会话，首轮发全量拼接的历史（含 tools 指令，把当前上下文交给服务端）。
  //
  // 支持 tools（续接里也解析 ```tool_call``` 围栏）；图片走原单轮路径（callGemini）。
@@ -1649,7 +1649,7 @@ index 35558ba..f4ea8b4 100644
  	tools []map[string]interface{}, toolChoice interface{},
  	onDelta, onReasoning func(string), options ...conversationOptions) (string, []ToolCall, *StreamResult, error) {
  	messages = normalizeConversationMessages(messages)
-@@ -537,7 +565,7 @@ func callGeminiConv(messages []map[string]interface{}, mc ModelConfig,
+@@ -539,7 +567,7 @@ func callGeminiConv(messages []map[string]interface{}, mc ModelConfig,
  				}
  			}
  		}
@@ -1811,7 +1811,7 @@ index 3ceacc7..ddc1558 100644
  	if extractSAPISID(a.Cookie) == "" {
  		detail += "，但缺 SAPISID（算不出授权头，部分接口会被当匿名）"
 diff --git a/internal/app/gemini.go b/internal/app/gemini.go
-index f32f5d6..60fb222 100644
+index 4e0c143..b342b72 100644
 --- a/internal/app/gemini.go
 +++ b/internal/app/gemini.go
 @@ -15,6 +15,7 @@ import (
@@ -1822,7 +1822,7 @@ index f32f5d6..60fb222 100644
  	"time"
  
  	fhttp "github.com/bogdanfinn/fhttp"
-@@ -426,7 +427,7 @@ func (e *pinnedAccountError) Unwrap() error { return e.Err }
+@@ -471,7 +472,7 @@ func (e *pinnedAccountError) Unwrap() error { return e.Err }
  // 自己做。一旦已经吐过内容就不再重试——重试会让客户端收到重复文本。
  func streamGenerate(prompt, latest string, mc ModelConfig,
  	onDelta, onReasoning func(string)) (*StreamResult, error) {
@@ -1831,7 +1831,7 @@ index f32f5d6..60fb222 100644
  }
  
  // fileRef 是一个已上传附件的引用。
-@@ -441,15 +442,23 @@ type fileRef struct {
+@@ -486,15 +487,23 @@ type fileRef struct {
  //
  // 附件填 inner[0][3]，形状 [[[ref, 1], "文件名"], …]。附件只在登录态可用：
  // 匿名能把文件传上去，但对话里一引用就被服务端回 1100。
@@ -1858,7 +1858,7 @@ index f32f5d6..60fb222 100644
  		var exhausted *ModelDowngradedError
  		if try > 0 && errors.As(nextErr, &exhausted) && exhausted.Reported == "" {
  			// 换号时已经没号可挑：报上一个号真实的降级（带自报模型名），补上解冻时间
-@@ -467,8 +476,8 @@ func streamGenerateWithFiles(prompt, latest string, mc ModelConfig, pending []pe
+@@ -512,8 +521,8 @@ func streamGenerateWithFiles(prompt, latest string, mc ModelConfig, pending []pe
  	return res, err
  }
  
@@ -1869,7 +1869,7 @@ index f32f5d6..60fb222 100644
  	var files []fileRef
  
  	// 先挑号，再按它上次绑的出口挑代理 —— 同一个账号要尽量固定从同一个 IP 出去，
-@@ -478,6 +487,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -523,6 +532,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  	// 不发请求，真正发请求的是下面的 getXSRF，它在拿到 slot 之后。
  	// #20 匿名优先：不需要登录态能力时不占用 cookie 账号，走匿名省额度（见 anonFirstEligible）。
  	// 带附件（图/视频）时不能走匿名——下面 uploadBytes 那段会因 cookieStr=="" 直接报错。
@@ -1879,7 +1879,7 @@ index f32f5d6..60fb222 100644
  	var acct *CookieAccount
  	skip := exclude
  	if mc.PinAccountID > 0 {
-@@ -554,6 +566,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -599,6 +611,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  	// 每个号只给一次「轮转后重试」的机会，避免在一个请求里反复打 accounts.google.com
  	rotatedOnce := map[int64]bool{}
  	for acct != nil && len(tried) < maxCookieTries {
@@ -1889,7 +1889,7 @@ index f32f5d6..60fb222 100644
  		tried[acct.ID] = true
  		// 归属先记上：这一轮失败了也留痕，面板上看得出是哪个号在坏
  		cookieID, cookieLabel = acct.ID, accountDisplayName(acct)
-@@ -655,7 +670,10 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -700,7 +715,10 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  		}
  		nImg, nVid := 0, 0
  		for _, u := range pending {
@@ -1901,7 +1901,7 @@ index f32f5d6..60fb222 100644
  			if uerr != nil {
  				return attrib(fmt.Errorf("上传附件 %s 失败: %w", u.Name, uerr))
  			}
-@@ -672,7 +690,10 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -717,7 +735,10 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  	// prompt 超长时转成文本附件。要等挑完号和出口才能做：上传要 cookie，
  	// 而且必须走跟正式请求同一个出口。
  	budget := rtCfg().MaxPromptBytes
@@ -1913,7 +1913,7 @@ index f32f5d6..60fb222 100644
  		return attrib(ferr)
  	} else if used {
  		prompt = p
-@@ -817,49 +838,27 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -850,49 +871,27 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  	xsrfRetried := false // XSRF 自愈只做一次，避免死循环
  	t0 := time.Now()
  
@@ -1965,7 +1965,7 @@ index f32f5d6..60fb222 100644
 +	useWC := false
  	wcReq := wcRequest{
  		Inner: wcInnerWithoutPrompt(inner), Prompt: prompt,
- 		HexID: mc.HexID, Mode: mc.Mode, Think: mc.thinkWire(),
+ 		HexID: mc.HexID, Mode: mode, Think: mc.thinkWire(),
  		Cookie: cookieStr, SAPISID: sapisid, AuthUser: authUser,
  	}
  	for attempt := 0; attempt < rtCfg().RetryAttempts; attempt++ {
@@ -1975,7 +1975,7 @@ index f32f5d6..60fb222 100644
  		var statusCode int
  		var raw []byte
  		var ttfb int64
-@@ -867,9 +866,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -900,9 +899,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  		var err error
  		if useWC {
  			wcReq.Cookie = cookieStr
@@ -1987,7 +1987,7 @@ index f32f5d6..60fb222 100644
  		}
  		if len(setCookie) > 0 && cookieID > 0 {
  			if merged := mergeSetCookie(cookieStr, setCookie); merged != cookieStr {
-@@ -877,6 +876,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -910,6 +909,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  				updateAccountCookie(cookieID, merged)
  			}
  		}
@@ -1995,7 +1995,7 @@ index f32f5d6..60fb222 100644
  		// 降级不是出口或 cookie 的错，也不该重试：同一个号再发一次还是降级。
  		var mde *ModelDowngradedError
  		if errors.As(err, &mde) {
-@@ -888,14 +888,15 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -921,14 +921,15 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  			return res, err
  		}
  		if err != nil {
@@ -2016,7 +2016,7 @@ index f32f5d6..60fb222 100644
  				break
  			}
  			if !retryAfterTimeout(err) {
-@@ -904,7 +905,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -937,7 +938,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  			}
  			if attempt < rtCfg().RetryAttempts-1 {
  				logf("retry %d/%d: %v", attempt+1, rtCfg().RetryAttempts, err)
@@ -2027,7 +2027,7 @@ index f32f5d6..60fb222 100644
  			}
  			continue
  		}
-@@ -933,7 +936,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -966,7 +969,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  				break
  			}
  			if attempt < rtCfg().RetryAttempts-1 {
@@ -2038,7 +2038,7 @@ index f32f5d6..60fb222 100644
  			}
  			continue
  		}
-@@ -961,7 +966,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -994,7 +999,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  			}
  			if attempt < rtCfg().RetryAttempts-1 {
  				logf("retry %d/%d: 空响应（无内容帧，%d 字节）", attempt+1, rtCfg().RetryAttempts, len(raw))
@@ -2049,7 +2049,7 @@ index f32f5d6..60fb222 100644
  			}
  			continue
  		}
-@@ -973,7 +980,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -1006,7 +1013,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  			}
  			if attempt < rtCfg().RetryAttempts-1 {
  				logf("retry %d/%d: %v", attempt+1, rtCfg().RetryAttempts, lastErr)
@@ -2060,7 +2060,7 @@ index f32f5d6..60fb222 100644
  			}
  			continue
  		}
-@@ -1040,6 +1049,82 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -1075,6 +1084,82 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  	return attrib(lastErr)
  }
  
@@ -2143,7 +2143,7 @@ index f32f5d6..60fb222 100644
  // upstreamModelRe 匹配响应帧里服务端自报的模型显示名（帧的 [42] 位）。
  // 形如 ...,"fbb127bbb056c959",null,null,"3.6 Flash",true,...
  var upstreamModelRe = regexp.MustCompile(`\\"[0-9a-f]{16}\\",null,null,\\"([^"\\]{1,40})\\"`)
-@@ -1120,11 +1205,140 @@ func setAuthUserHeaders(h map[string]string, authuser int) {
+@@ -1155,11 +1240,140 @@ func setAuthUserHeaders(h map[string]string, authuser int) {
  // 实测号活一两小时就失效 —— 所以这些必须收下来并写回账号。
  func doGeminiRequest(endpoint, body string, headers map[string]string, proxyURL string,
  	onLine func(string) error) (int, []byte, int64, []string, error) {
@@ -2285,7 +2285,7 @@ index f32f5d6..60fb222 100644
  		if err != nil {
  			return 0, nil, 0, nil, err
  		}
-@@ -1132,21 +1346,21 @@ func doGeminiRequest(endpoint, body string, headers map[string]string, proxyURL
+@@ -1167,21 +1381,21 @@ func doGeminiRequest(endpoint, body string, headers map[string]string, proxyURL
  		for k, v := range headers {
  			req.Header.Set(k, v)
  		}
@@ -2312,7 +2312,7 @@ index f32f5d6..60fb222 100644
  	if err != nil {
  		return 0, nil, 0, nil, err
  	}
-@@ -1154,15 +1368,15 @@ func doGeminiRequest(endpoint, body string, headers map[string]string, proxyURL
+@@ -1189,15 +1403,15 @@ func doGeminiRequest(endpoint, body string, headers map[string]string, proxyURL
  	for k, v := range headers {
  		req.Header.Set(k, v)
  	}
@@ -2411,7 +2411,7 @@ index 271e036..960e5cb 100644
  		if _, ok := err.(*ModelDowngradedError); ok {
  			status = 429
 diff --git a/internal/app/gemini_test.go b/internal/app/gemini_test.go
-index 56af688..cc0bc5c 100644
+index 52bf378..aedf457 100644
 --- a/internal/app/gemini_test.go
 +++ b/internal/app/gemini_test.go
 @@ -16,6 +16,8 @@ func TestModelHeader(t *testing.T) {
@@ -3119,7 +3119,7 @@ index 1bd5bb4..3d473c4 100644
  // 返回 (mode, forcedName)：mode ∈ {"auto","none","required"}；
  // forcedName 非空表示客户端点名了某个函数。
 diff --git a/internal/app/server.go b/internal/app/server.go
-index 1a7fa2a..85c3433 100644
+index 5f70daa..a972cda 100644
 --- a/internal/app/server.go
 +++ b/internal/app/server.go
 @@ -1,6 +1,7 @@
