@@ -156,6 +156,7 @@ magpie plugin options magpie-gemini-web '{"studio":{"proxy":"http://127.0.0.1:78
 | `quickSignIn` | `false` | `gemini-web` only | One-click setup asks for neither the proxy nor the account index: the proxy comes from the `proxy` option, `GEMINI_WEB_PROXY` or the proxy pool, and the index from the paste (paste `{"cookie":"…","authuser":4}` to name one), else 0 |
 | `openBrowser` | `true` | `gemini-web` only | Whether one-click setup opens Gemini in the default browser; `false` only shows the address in the instructions, for copying from a private window |
 | `baseURL` | `http://127.0.0.1:8083/v1` | `gemini-web` only | Default Gemini Web backend URL |
+| `allowInsecureBaseURL` | `false` | Shared (override via `studio.allowInsecureBaseURL`) | Allow `http://` to a non-local host, such as a LAN NAS or a custom domain. Loopback and container host aliases (`host.docker.internal`, etc.) are already allowed by default; HTTPS needs no flag |
 | `contextLimit` / `outputLimit` | `1000000` / `8192` | `gemini-web` only | Context and output limits reported to clients |
 | `studio.proxy` | none | `ai-studio` only | Proxy for reaching Google (`http` / `https` / `socks5`), or set `AI_STUDIO_PROXY` env var; when set, it takes precedence over the proxy saved in the admin page. An empty value counts as unset |
 | `studio.accountOrder` | none | `ai-studio` only | Account priority order (comma-separated string or string array, e.g. `["b@gmail.com","a@gmail.com"]`); seeds `ACCOUNT_ORDER` in `.env` when unset, while preserving any non-empty value saved in the admin page |
@@ -176,7 +177,7 @@ magpie plugin options magpie-gemini-web '{"studio":{"proxy":"http://127.0.0.1:78
   - When every proxy is in circuit-breaker cooldown (120 minutes by default), chat and model tests reset that breaker once and retry. A proxy that is still dead is reported as a connection failure, and the plugin does not reset again on every request. Disabled proxies stay disabled, and `fallback_direct` is not turned on.
 
 **Connecting a self-hosted backend:**
-If you already run `gemini-web2api-go` or `AIStudio2API` yourself, select **Connect an existing backend / AIStudio2API** during sign-in and provide its `/v1` URL and API key.
+If you already run `gemini-web2api-go` or `AIStudio2API` yourself, select **Connect an existing backend / AIStudio2API** during sign-in and provide its `/v1` URL and API key. Inside a container, use `http://host.docker.internal:<port>/v1` to reach the host; a LAN address or custom domain that only serves HTTP needs `allowInsecureBaseURL: true` (HTTPS is recommended).
 
 **Refreshing the model list:**
 After upgrading the plugin, run `magpie provider models gemini-web` to refresh available models.

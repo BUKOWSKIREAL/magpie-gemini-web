@@ -154,6 +154,7 @@ magpie plugin options magpie-gemini-web '{"studio":{"proxy":"http://127.0.0.1:78
 | `quickSignIn` | `false` | 仅 `gemini-web` | 一键配置时不再询问代理和账号索引：代理取 `proxy` 选项、`GEMINI_WEB_PROXY` 或代理池，账号索引取粘贴内容（粘贴 `{"cookie":"…","authuser":4}` 可指定），否则为 0 |
 | `openBrowser` | `true` | 仅 `gemini-web` | 一键配置时是否自动用默认浏览器打开 Gemini；设为 `false` 时只在说明里显示地址，便于直接在无痕窗口操作 |
 | `baseURL` | `http://127.0.0.1:8083/v1` | 仅 `gemini-web` | Gemini Web 默认后端地址 |
+| `allowInsecureBaseURL` | `false` | 共用（可用 `studio.allowInsecureBaseURL` 单独覆盖） | 允许 `http://` 连接到非本机地址（如局域网 NAS 或自定义域名）。回环地址和容器宿主别名（`host.docker.internal` 等）默认已允许；改走 HTTPS 则无需此项 |
 | `contextLimit` / `outputLimit` | `1000000` / `8192` | 仅 `gemini-web` | 向客户端声明的上下文 / 输出上限 |
 | `studio.proxy` | 无 | 仅 `ai-studio` | 访问 Google 的代理（`http` / `https` / `socks5`），也可用环境变量 `AI_STUDIO_PROXY`；设置后优先于管理页里保存的代理，留空等于不设置 |
 | `studio.accountOrder` | 无 | 仅 `ai-studio` | 账号优先顺序（逗号分隔字符串或字符串数组，如 `["b@gmail.com","a@gmail.com"]`）；当 `.env` 中未保存或为空时作为初始值写入，管理页保存非空值后优先保留管理页设置 |
@@ -174,7 +175,7 @@ magpie plugin options magpie-gemini-web '{"studio":{"proxy":"http://127.0.0.1:78
   - 代理全部进入熔断冷却（默认约 120 分钟）时，对话和「测试模型」会自动重置熔断一次并重试。代理仍然连不上时会提示连接错误，而不会每条请求都重置。已停用的代理不会被自动打开，也不会自动改走直连。
 
 **连接自建后端：**
-如果你自己运行了 `gemini-web2api-go` 或 `AIStudio2API`，登录时选择 **「连接已有后端 / 连接已有 AIStudio2API」**，填入以 `/v1` 结尾的地址和对应的 API Key 即可。
+如果你自己运行了 `gemini-web2api-go` 或 `AIStudio2API`，登录时选择 **「连接已有后端 / 连接已有 AIStudio2API」**，填入以 `/v1` 结尾的地址和对应的 API Key 即可。插件在容器里时可用 `http://host.docker.internal:<端口>/v1` 访问宿主机；局域网地址或自定义域名若只能走 HTTP，需另设 `allowInsecureBaseURL: true`（推荐改用 HTTPS）。
 
 **刷新模型列表：**
 升级插件后，可执行 `magpie provider models gemini-web` 刷新模型列表。

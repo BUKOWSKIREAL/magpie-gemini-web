@@ -271,6 +271,22 @@ describe('AI Studio Plugin & Models Unit Tests', () => {
     assert.equal(settings().allowImages, true);
     assert.equal(settings({ allowImages: false }).allowImages, false);
 
+    assert.equal(studioSettings().allowInsecureBaseURL, false, 'Non-local HTTP is off by default');
+    assert.equal(studioSettings({ allowInsecureBaseURL: true }).allowInsecureBaseURL, true);
+    assert.equal(studioSettings({ studio: { allowInsecureBaseURL: true } }).allowInsecureBaseURL, true);
+    assert.equal(
+      studioSettings({ allowInsecureBaseURL: true, studio: { allowInsecureBaseURL: false } }).allowInsecureBaseURL,
+      false,
+      'studio.allowInsecureBaseURL overrides the shared option'
+    );
+    assert.equal(
+      studioSettings({ allowInsecureBaseURL: true, studio: { baseURL: 'http://192.168.1.5:2048' } }).baseURL,
+      'http://192.168.1.5:2048/v1'
+    );
+    assert.throws(() => studioSettings({ studio: { baseURL: 'http://192.168.1.5:2048' } }), /HTTP only allowed/);
+    assert.throws(() => studioSettings({ allowInsecureBaseURL: 'yes' }), /allowInsecureBaseURL: must be a boolean/);
+    assert.throws(() => studioSettings({ studio: { allowInsecureBaseURL: 'yes' } }), /studio\.allowInsecureBaseURL: must be a boolean/);
+
     assert.equal(studioSettings().imageModels, true, 'Image models are listed by default');
     assert.equal(studioSettings({ studio: { imageModels: false } }).imageModels, false);
     assert.throws(() => studioSettings({ studio: { imageModels: 'no' } }), /studio\.imageModels: must be a boolean/);
@@ -2180,6 +2196,22 @@ describe('AI Studio sign-in contract for Agent2API and Magpie', () => {
         type: 'success',
         key: 'studio-key',
         metadata: { mode: 'studio', managed: false, baseURL: 'http://127.0.0.1:2048/v1' }
+      });
+      // The AIStudio2API instance may run on the Docker host while the plugin runs in a container.
+      assert.deepEqual(await api.authorize({ baseURL: 'http://host.docker.internal:2048', key: 'studio-key' }), {
+        type: 'success',
+        key: 'studio-key',
+        metadata: { mode: 'studio', managed: false, baseURL: 'http://host.docker.internal:2048/v1' }
+      });
+      // A LAN address still needs the explicit opt-in; it reaches the same validator as Web.
+      assert.match(api.prompts[0].validate('http://192.168.1.5:2048'), /allowInsecureBaseURL/);
+      const insecure = await AIStudioPlugin({}, { allowInsecureBaseURL: true });
+      const insecureApi = insecure.auth.methods.find(item => item.type === 'api');
+      assert.equal(insecureApi.prompts[0].validate('http://192.168.1.5:2048'), undefined);
+      assert.deepEqual(await insecureApi.authorize({ baseURL: 'http://192.168.1.5:2048', key: 'studio-key' }), {
+        type: 'success',
+        key: 'studio-key',
+        metadata: { mode: 'studio', managed: false, baseURL: 'http://192.168.1.5:2048/v1' }
       });
       assert.equal((await api.authorize({ key: 'bad\nkey' })).type, 'failed');
     } finally {
