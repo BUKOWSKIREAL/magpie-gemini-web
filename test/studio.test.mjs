@@ -1762,6 +1762,161 @@ describe('AI Studio Plugin & Models Unit Tests', () => {
     assert.ok(loggedOutUsage.error.includes('还没有登录'));
   });
 
+  it('rechecks verification on the selected cards and shows the recovered account on the same refresh', { timeout: 5000 }, async () => {
+    const setup = standInSetup('managed-key');
+    const verified = { id: 'phone+verified@example.com', enabled: true, state: 'restricted', verification_required: true };
+    const outside = { id: 'legacy@example.com', enabled: true, state: 'restricted', message: '官网跳转 https://aistudio.google.com/verify-account' };
+    const region = { id: 'region@example.com', enabled: true, state: 'restricted', message: 'Region not supported' };
+    const otherPage = { ...region, id: 'other-page', message: 'https://aistudio.google.com/verify-account-help' };
+    const disabled = { ...verified, id: 'disabled@example.com', enabled: false };
+    const refreshing = { ...verified, id: 'refreshing@example.com', transition: 'refreshing' };
+    let accounts = [verified, outside, region, otherPage, disabled, refreshing, ...POOL];
+    let snapshotsLeft = 0;
+    const bothListed = Promise.withResolvers();
+    const refresh = account => `/api/accounts/${encodeURIComponent(account.id)}/refresh`;
+    const accountPosts = from => serverRequests.slice(from).filter(r => r.method === 'POST' && r.url.startsWith('/api/accounts')).map(r => r.url);
+    try {
+      serverResponses['/api/accounts'] = (_req, res) => {
+        res.writeHead(200, jsonHeaders);
+        res.end(accountsResponse(accounts).body);
+        if (snapshotsLeft > 0 && --snapshotsLeft === 0) bothListed.resolve();
+      };
+      for (const account of [verified, outside]) {
+        serverResponses[refresh(account)] = async (_req, res) => {
+          // Both overlapping cards must see the original restriction before the POST can finish.
+          if (snapshotsLeft > 0) await bothListed.promise;
+          const ready = { id: account.id, enabled: true, state: 'ready' };
+          accounts = accounts.map(a => a.id === account.id ? ready : a);
+          res.writeHead(200, jsonHeaders);
+          res.end(JSON.stringify({ account: ready }));
+        };
+      }
+      const plugin = await AIStudioPlugin({}, { studio: { baseURL: serverURL } });
+      const read = metadata => plugin.auth.usage(async () => ({
+        type: 'api', key: 'managed-key', metadata: { mode: 'studio', managed: true, baseURL: serverURL, ...metadata }
+      }));
+      const emptyFrom = serverRequests.length;
+      const empty = await read({ accounts: [] });
+      assert.match(empty.error, /本次导入.*停用或移除/);
+      assert.deepEqual(accountPosts(emptyFrom), []);
+      const from = serverRequests.length;
+      snapshotsLeft = 2;
+      const [single, group] = await Promise.all([
+        read({ account: verified.id }), read({ accounts: [verified.id, region.id, disabled.id, ...POOL.map(a => a.id)] })
+      ]);
+      assert.deepEqual(accountPosts(from), [refresh(verified)], 'overlapping cards share a single check for their flagged account');
+      for (const card of [single, group]) {
+        assert.equal(card.signIn, 'kept');
+        assert.equal(card.error, undefined);
+        assert.deepEqual(card.windows.find(w => w.name === verified.id), { name: verified.id, display: '账号就绪' });
+      }
+      const next = serverRequests.length;
+      const pool = await read({});
+      assert.deepEqual(accountPosts(next), [refresh(outside)], 'the legacy pool still rechecks its other flagged member');
+      assert.deepEqual(pool.windows.find(w => w.name === outside.id), { name: outside.id, display: '账号就绪' });
+    } finally {
+      bothListed.resolve();
+      delete serverResponses['/api/accounts'];
+      for (const account of [verified, outside]) delete serverResponses[refresh(account)];
+      setup.remove();
+    }
+  });
+
+  it('keeps the last known verification state when a refresh cannot confirm recovery', async () => {
+    const setup = standInSetup('managed-key');
+    try {
+      const plugin = await AIStudioPlugin({}, { studio: { baseURL: serverURL } });
+      for (const [name, status, result] of [
+        ['unavailable', 503, {}], ['legacy', 404, {}], ['missing', 200, {}],
+        ['wrong-account', 200, { account: POOL[0] }], ['incomplete', 200, { account: { id: 'incomplete' } }],
+        ['conflicting', 200, { account: { id: 'conflicting', state: 'ready', verification_required: true } }],
+        ['still-flagged', 200, { account: { id: 'still-flagged', state: 'restricted', verification_required: true } }]
+      ]) {
+        const account = { id: name, enabled: true, state: 'restricted', verification_required: true };
+        const route = `/api/accounts/${name}/refresh`;
+        serverResponses['/api/accounts'] = accountsResponse([account]);
+        serverResponses[route] = { status, headers: jsonHeaders, body: JSON.stringify(result) };
+        try {
+          const from = serverRequests.length;
+          const card = await plugin.auth.usage(async () => ({ ...signInFor(name), type: 'api' }));
+          assert.equal(serverRequests.slice(from).filter(r => r.method === 'POST' && r.url === route).length, 1, name);
+          assert.match(card.error, /验证/, name);
+          assert.equal(card.signIn, 'kept', name);
+        } finally {
+          delete serverResponses[route];
+        }
+      }
+    } finally {
+      delete serverResponses['/api/accounts'];
+      setup.remove();
+    }
+  });
+
+  it('keeps the last reported state when the host stops waiting for a slow verification', async () => {
+    const setup = standInSetup('managed-key');
+    const account = { id: 'slow', state: 'restricted', verification_required: true };
+    const route = '/api/accounts/slow/refresh';
+    const controller = new AbortController();
+    try {
+      const plugin = await AIStudioPlugin({}, { studio: { baseURL: serverURL } });
+      serverResponses['/api/accounts'] = accountsResponse([account]);
+      serverResponses[route] = () => controller.abort();
+      const card = await plugin.auth.usage(async () => ({ ...signInFor(account.id), type: 'api' }), {}, { signal: controller.signal });
+      assert.equal(controller.signal.aborted, true);
+      assert.match(card.error, /验证/);
+      assert.equal(card.signIn, 'kept');
+    } finally {
+      delete serverResponses[route];
+      delete serverResponses['/api/accounts'];
+      setup.remove();
+    }
+  });
+
+  it('backs off verification checks during polling and retries when Magpie asks again after a poll', async t => {
+    const setup = standInSetup('managed-key');
+    const account = { id: 'poll', enabled: true, state: 'restricted', verification_required: true };
+    const route = '/api/accounts/poll/refresh';
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    try {
+      const plugin = await AIStudioPlugin({}, { studio: { baseURL: serverURL } });
+      const read = () => plugin.auth.usage(async () => ({ ...signInFor(account.id), type: 'api' }));
+      const group = signInFor(undefined);
+      group.metadata.accounts = [account.id];
+      const readGroup = () => plugin.auth.usage(async () => ({ ...group, type: 'api' }));
+      serverResponses['/api/accounts'] = accountsResponse([account]);
+      serverResponses[route] = { headers: jsonHeaders, body: JSON.stringify({ account }) };
+      const from = serverRequests.length;
+      const checks = () => serverRequests.slice(from).filter(r => r.method === 'POST' && r.url === route).length;
+      assert.match((await read()).error, /验证/);
+      t.mock.timers.tick(1000);
+      await read();
+      assert.equal(checks(), 1, 'a double click shares the recent result');
+      for (let minute = 1; minute <= 9; minute++) {
+        // Both cards cover the account and poll once a minute, half a minute apart.
+        t.mock.timers.tick(30_000);
+        await readGroup();
+        t.mock.timers.tick(30_000);
+        assert.match((await read()).error, /验证/);
+        await read();
+      }
+      assert.equal(checks(), 1, 'once-a-minute polling must not keep probing Google');
+      t.mock.timers.tick(60_000);
+      await read();
+      assert.equal(checks(), 2, 'background checks resume when the backoff elapses');
+      serverResponses[route].body = JSON.stringify({ account: { id: account.id, enabled: true, state: 'ready' } });
+      t.mock.timers.tick(3000);
+      const recovered = await read();
+      assert.equal(checks(), 3);
+      assert.equal(recovered.error, undefined);
+      assert.deepEqual(recovered.windows[0], { name: account.id, display: '账号就绪' });
+    } finally {
+      t.mock.timers.reset();
+      delete serverResponses['/api/accounts'];
+      delete serverResponses[route];
+      setup.remove();
+    }
+  });
+
   it('shows local daily tokens and API-price estimates scoped to the account or imported group', async () => {
     const setup = standInSetup('managed-key');
     const auth = { type: 'api', key: 'managed-key', metadata: signInFor('a@example.com').metadata };

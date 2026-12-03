@@ -24,7 +24,7 @@ function fixture(t) {
   fs.mkdirSync(path.dirname(bin), { recursive: true });
   fs.writeFileSync(bin, 'current executable', { mode: 0o755 });
   const f = {
-    dataDir, bin, requests: [], tasks: [], updating: false,
+    dataDir, bin, requests: [], tasks: [], accounts: [], updating: false,
     status: { version: 'v0.3.6', running: true, ready: false, state: 'RUNNING', active_requests: 0, accounts: { total: 0, busy: 0 }, camoufox: { ready: false, preparing: false } }
   };
   f.fetchFn = async (url, init) => {
@@ -42,6 +42,7 @@ function fixture(t) {
     if (pathname === '/api/auth/login') return new Response('{}', { headers: { 'Set-Cookie': 'aistudio_admin=fixture; Path=/' } });
     if (pathname === '/api/status') return Response.json(f.status);
     if (pathname === '/api/accounts/tasks') return Response.json({ tasks: f.tasks });
+    if (pathname === '/api/accounts') return Response.json({ accounts: f.accounts });
     if (pathname === '/api/update') {
       await f.onUpdateStatus?.(init);
       return Response.json({ updating: f.updating, current: f.status.version });
@@ -71,6 +72,8 @@ describe('Automatic official backend updates', () => {
     ['browser preparation', f => { f.status.camoufox.preparing = true; }],
     ['legacy browser downloads', f => { f.status.camoufox = { ready: false, download: { received: 20, total: 20 } }; }],
     ['Google sign-in', f => { f.tasks = [{ state: 'running' }]; }],
+    ['unreadable account activity', f => { f.status.accounts.total = 1; f.accounts = null; }],
+    ['an incomplete account list', f => { f.status.accounts.total = 1; }],
     ['a concurrent official update', f => { f.updating = true; }],
     ['unknown request counters', f => { delete f.status.active_requests; }],
     ['unknown task states', f => { f.tasks = [{ state: 'new-upstream-state' }]; }]
@@ -145,20 +148,29 @@ describe('Automatic official backend updates', () => {
     });
   }
 
-  for (const activity of ['request', 'sign-in']) {
+  for (const activity of ['request', 'sign-in', 'account refresh']) {
     it('rechecks ' + activity + ' activity after a slow update-status lookup', async t => {
       const f = fixture(t);
       let calls = 0;
       f.onUpdateStatus = () => {
         if (++calls === 2) {
           if (activity === 'request') f.status.active_requests = 1;
-          else f.tasks = [{ state: 'running' }];
+          else if (activity === 'sign-in') f.tasks = [{ state: 'running' }];
+          else {
+            f.status.accounts.total = 1;
+            f.accounts = [{ id: 'a', state: 'restricted', verification_required: true, transition: 'refreshing' }];
+          }
         }
       };
       assert.equal((await f.run()).state, 'busy');
       assert.equal(calls, 2, 'exercise the final check while holding the maintenance gate');
       assert.equal(fs.readFileSync(f.bin, 'utf8'), 'current executable');
       assert.equal(fs.readdirSync(f.dataDir).some(n => n.startsWith('.automatic-update.') && n.endsWith('.lock')), false);
+      if (activity === 'account refresh') {
+        delete f.accounts[0].transition;
+        f.status.version = 'v0.3.7';
+        assert.equal((await f.run()).state, 'current', 'normal updates resume once the backend refresh ends');
+      }
     });
   }
 
