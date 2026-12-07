@@ -2,7 +2,7 @@
 
 The plugin's default backend is built from the upstream commit and toolchain recorded in `lib/backend-release.json`, with `patches/argon.patch` applied. The builder overrides the backend's displayed version with the release version. Six binaries are pinned by SHA-256 in the same JSON file, along with `patchSha256` for `patches/argon.patch`. The build does not include the developer's uncommitted backend sources, local data or credentials.
 
-The current pin is `4.33.1-magpie.2` (tag `backend-v4.33.1-magpie.2`), still built from upstream v4.33.1 commit `3e9b91dfcc578df784e83d8ca93f80b70f11da5b`. The SHA-256 of `patches/argon.patch` is `8169e88e8eecda8c18f8d2e30d12abcd65cbe75e9faa66d0c556c9cab4a54d13`. The six platform binaries are published on that tag. Already published tags, including `backend-v4.33.1-magpie.1`, are left unchanged.
+The current pin is `4.34.1-magpie.1` (tag `backend-v4.34.1-magpie.1`), built from upstream v4.34.1 commit `579d5d666378bcf4bf2747de8889b91d8995b698`. The SHA-256 of `patches/argon.patch` is `aa3c17bce0049fd79f9197a1073d0695ce8a209e63495bd7778b8f76a1143dc4`. The six binaries for this tag are not published yet, so their download URLs return HTTP 404 until a later official backend release. Already published tags, including `backend-v4.33.1-magpie.2`, are left unchanged.
 
 For a new backend release:
 
@@ -32,4 +32,4 @@ Existing running processes are left alone to avoid interrupting requests. Once a
 
 New cookie imports require the running backend to advertise `capabilities.account_proxy_binding: true` at `/`. The plugin checks this before changing the proxy pool and again before submitting a cookie, so a reused older or upstream backend cannot silently ignore `proxy_id`. Unsupported builds receive instructions to stop the old process and run the installed plugin's CLI with `install --data-dir=<path>`. This explicitly selects the optimized channel, including for previous upstream or custom-build installations. The check does not interrupt existing conversations. Release smoke verifies the capability and actual proxy selection; version strings alone do not establish support.
 
-An explicit `npm run backend:install:upstream` installs the pinned upstream v4.33.1 and persists `upstream` in `backend-channel.json`. Automatic startup respects that choice. `npm run backend:install` returns to the optimized channel. Stop a running backend before replacing it, particularly on Windows. Explicit local Argon builds remain trusted through their existing build manifest.
+An explicit `npm run backend:install:upstream` installs the pinned upstream v4.34.1 and persists `upstream` in `backend-channel.json`. Automatic startup respects that choice. `npm run backend:install` returns to the optimized channel. Stop a running backend before replacing it, particularly on Windows. Explicit local Argon builds remain trusted through their existing build manifest.
