@@ -1037,6 +1037,172 @@ describe('11-21. Forwarding, security stripping, tool/image validation, and stre
     }, err => err.name === 'TimeoutError' && /sent nothing for 150 ms/.test(err.message));
     await closed;
   });
+
+  it('keeps Gemini Web inside 10 attachments and leaves AI Studio images alone (#106)', async () => {
+    const seen = [];
+    serverHandler = async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      seen.push(Buffer.concat(chunks).toString('utf8'));
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{}');
+    };
+
+    const baseURL = `http://127.0.0.1:${serverPort}/v1`;
+    const getAuth = async () => ({ type: 'api', key: 'key_123', metadata: { baseURL } });
+    const web = { ...settings({ baseURL }), maxImages: 'auto' };
+    const studio = settings({ baseURL });
+    const img = id => ({ type: 'image_url', image_url: { url: `data:image/png;base64,${id}` } });
+    const urlsOf = body => body.messages.flatMap(m => (Array.isArray(m.content) ? m.content : []))
+      .filter(p => p.type === 'image_url').map(p => p.image_url.url);
+    const notesOf = body => body.messages.flatMap(m => (Array.isArray(m.content) ? m.content : []))
+      .filter(p => p.type === 'text' && typeof p.text === 'string' && p.text.startsWith('['))
+      .map(p => p.text);
+
+    async function send(opts, body) {
+      seen.length = 0;
+      const raw = JSON.stringify(body);
+      const res = await forward(`${baseURL}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: raw
+      }, getAuth, opts);
+      assert.equal(res.status, 200);
+      assert.equal(seen.length, 1);
+      return { raw, sent: seen[0], json: JSON.parse(seen[0]) };
+    }
+
+    const ten = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(img);
+    const short = { model: 'gemini-4-neon', messages: [{ role: 'user', content: [{ type: 'text', text: 'look' }, ...ten] }] };
+    const kept = await send(web, short);
+    assert.equal(kept.sent, kept.raw, 'ten unique images under the prompt budget are forwarded unchanged');
+
+    const fat = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(id => ({
+      type: 'image_url',
+      image_url: { url: `data:image/png;base64,${id}${'A'.repeat(20000)}` }
+    }));
+    const fatBody = { model: 'gemini-4-neon', messages: [{ role: 'user', content: [{ type: 'text', text: 'look' }, ...fat] }] };
+    const fatSent = await send(web, fatBody);
+    assert.equal(fatSent.sent, fatSent.raw, 'image bytes themselves do not count toward the prompt budget');
+
+    const eleven = await send(web, {
+      model: 'gemini-4-neon',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'look' }, ...[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(img)] }]
+    });
+    assert.deepEqual(urlsOf(eleven.json), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(id => `data:image/png;base64,${id}`));
+    assert.deepEqual(notesOf(eleven.json), [
+      "[Earlier image omitted to stay within Gemini Web's limit of 10 attachments per request]"
+    ]);
+
+    // 12 images: 10 unique, the newest copies of 8 and 9 repeated, plus a prompt the
+    // backend will upload as message.txt. That file takes a slot, so 9 images remain.
+    const packed = await send(web, {
+      model: 'gemini-4-neon',
+      messages: [
+        { role: 'user', content: [0, 1, 2, 3, 8].map(img) },
+        { role: 'user', content: [4, 5, 6, 7, 9].map(img) },
+        { role: 'user', content: [{ type: 'text', text: 'x'.repeat(152 * 1024) }, img(8), img(9)] }
+      ]
+    });
+    assert.deepEqual(urlsOf(packed.json), [1, 2, 3, 4, 5, 6, 7, 8, 9].map(id => `data:image/png;base64,${id}`));
+    assert.deepEqual(notesOf(packed.json), [
+      "[Earlier image omitted to stay within Gemini Web's limit of 10 attachments per request]",
+      '[Duplicate image omitted: identical to attached image #8 in this request]',
+      '[Duplicate image omitted: identical to attached image #9 in this request]'
+    ]);
+    assert.equal(packed.sent.includes('data:image/png;base64,0'), false);
+
+    const cjkOver = await send(web, {
+      model: 'gemini-4-neon',
+      messages: [{ role: 'user', content: [{ type: 'text', text: '测'.repeat(40000) }, ...ten] }]
+    });
+    assert.equal(urlsOf(cjkOver.json).length, 9, 'UTF-8 bytes, not UTF-16 code units, decide the context-file slot');
+    const cjkUnder = await send(web, {
+      model: 'gemini-4-neon',
+      messages: [{ role: 'user', content: [{ type: 'text', text: '测'.repeat(30000) }, ...ten] }]
+    });
+    assert.equal(urlsOf(cjkUnder.json).length, 10);
+
+    const rawOver = await send(web, {
+      model: 'gemini-4-neon',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'x'.repeat(100 * 1024) }, ...ten] }]
+    });
+    assert.equal(urlsOf(rawOver.json).length, 9, 'raw text past 96 KB reserves the message.txt slot');
+    const rawUnder = await send(web, {
+      model: 'gemini-4-neon',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'x'.repeat(90 * 1024) }, ...ten] }]
+    });
+    assert.equal(urlsOf(rawUnder.json).length, 10);
+
+    const hugeTool = [{ type: 'function', function: { name: 'read', description: 'd'.repeat(130000), parameters: { type: 'object' } } }];
+    const withTools = await send(web, {
+      model: 'gemini-4-neon',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'look' }, ...ten] }],
+      tools: hugeTool
+    });
+    assert.equal(urlsOf(withTools.json).length, 9);
+    const toolsIgnored = await send(web, {
+      model: 'gemini-4-neon',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'look' }, ...ten] }],
+      tools: hugeTool,
+      tool_choice: 'none'
+    });
+    assert.equal(urlsOf(toolsIgnored.json).length, 10, 'tool_choice none keeps tool schemas out of the prompt');
+
+    const studioSent = await send(studio, {
+      model: 'gemini-3.5-flash-lite',
+      messages: [
+        { role: 'user', content: [0, 1, 2, 3, 8].map(img) },
+        { role: 'user', content: [4, 5, 6, 7, 9].map(img) },
+        { role: 'user', content: [{ type: 'text', text: 'x'.repeat(152 * 1024) }, img(8), img(9)] }
+      ]
+    });
+    assert.equal(studioSent.sent, studioSent.raw, 'AI Studio forwards every image');
+
+    seen.length = 0;
+    const refused = await forward(`${baseURL}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: [{ role: 'user', content: [img(1)] }] })
+    }, getAuth, { ...settings({ baseURL, allowImages: false }), maxImages: 'auto' });
+    assert.equal(refused.status, 400);
+    assert.equal(seen.length, 0);
+  });
+
+  it('the Gemini Web plugin applies the attachment cap on its own fetch', async () => {
+    const seen = [];
+    serverHandler = async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      seen.push(Buffer.concat(chunks).toString('utf8'));
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{}');
+    };
+    const baseURL = `http://127.0.0.1:${serverPort}/v1`;
+    const plugin = await GeminiWebPlugin({}, { baseURL, requestTimeoutMs: 5000 });
+    const pluginFetch = (await plugin.auth.loader(async () => ({
+      type: 'api',
+      key: 'key_123',
+      metadata: { baseURL }
+    }))).fetch;
+    const img = id => ({ type: 'image_url', image_url: { url: `data:image/png;base64,${id}` } });
+    const res = await pluginFetch(`${baseURL}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'gemini-4-neon',
+        messages: [
+          { role: 'user', content: [0, 1, 2, 3, 8].map(img) },
+          { role: 'user', content: [4, 5, 6, 7, 9].map(img) },
+          { role: 'user', content: [{ type: 'text', text: 'x'.repeat(152 * 1024) }, img(8), img(9)] }
+        ]
+      })
+    });
+    assert.equal(res.status, 200);
+    const body = JSON.parse(seen[0]);
+    const urls = body.messages.flatMap(m => m.content).filter(p => p.type === 'image_url').map(p => p.image_url.url);
+    assert.deepEqual(urls, [1, 2, 3, 4, 5, 6, 7, 8, 9].map(id => `data:image/png;base64,${id}`));
+  });
 });
 
 describe('22. Reasoning effort maps onto the backend -thinking twin', () => {
