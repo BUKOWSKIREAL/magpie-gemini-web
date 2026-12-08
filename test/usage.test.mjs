@@ -7,24 +7,20 @@ import { DatabaseSync } from 'node:sqlite';
 import { GeminiWebPlugin } from '../index.mjs';
 import { parseUsage, windowsOf, accountUsage, accountEmail, poolAccounts, usage } from '../lib/usage.mjs';
 
-// A reply the Usage page's query gets, cut to what the plugin reads.
-function reply(five, week) {
-  return JSON.stringify([{
-    data: {
-      viewer: {
-        rpcs: {
-          getUsageInfo: {
-            subscriptionTier: 'TIER1',
-            pools: [
-              { poolType: 'GXU_FIVE_HOURLY', percentageUsed: five, gxu: { windowRefreshesAt: '2026-10-14T11:48:06.036796Z' } },
-              { poolType: 'GXU_WEEKLY', percentageUsed: week, gxu: { windowRefreshesAt: '2026-10-20T23:48:06.036949Z' } }
-            ]
-          }
-        }
-      }
-    },
-    path: []
-  }]);
+// A reply the Usage page's query gets, cut to what the plugin reads. getUsageInfo is nested
+// under if_can_see_usage_limits; legacy keeps the previous viewer.rpcs shape.
+function reply(five, week, shape = 'current') {
+  const info = {
+    subscriptionTier: 'TIER1',
+    pools: [
+      { poolType: 'GXU_FIVE_HOURLY', percentageUsed: five, gxu: { windowRefreshesAt: '2026-10-14T11:48:06.036796Z' } },
+      { poolType: 'GXU_WEEKLY', percentageUsed: week, gxu: { windowRefreshesAt: '2026-10-20T23:48:06.036949Z' } }
+    ]
+  };
+  const viewer = shape === 'legacy'
+    ? { rpcs: { getUsageInfo: info } }
+    : { if_can_see_usage_limits: { rpcs: { getUsageInfo: info } } };
+  return JSON.stringify([{ data: { viewer }, path: [] }]);
 }
 
 // fakeFetch answers each cookie's usage query from byCookie (a reply, or a status), and its
@@ -53,6 +49,7 @@ describe('28. Gemini usage limits', () => {
   it('parses the pools, with or without the )]}\' guard', () => {
     assert.equal(parseUsage(reply(0.35, 0.05)).pools.length, 2);
     assert.equal(parseUsage(`)]}'\n${reply(0.35, 0.05)}`).tier, 'TIER1');
+    assert.equal(parseUsage(reply(0.35, 0.05, 'legacy')).tier, 'TIER1');
     assert.throws(() => parseUsage(JSON.stringify([{ errors: [{ message: 'unknown query' }] }])), /unknown query/);
     assert.throws(() => parseUsage('<html>'), /无法识别/);
   });
@@ -72,7 +69,7 @@ describe('28. Gemini usage limits', () => {
     await accountUsage({ cookie: 'c1', proxy: 'http://127.0.0.1:7890', proxyEnabled: 1, pooled: 1 }, { fetchFn: fakeFetch({ c1: reply(0, 0) }, calls) });
     const url = new URL(calls[0].url);
     assert.equal(url.origin + url.pathname, 'https://gemini.google.com/_/BardChatUi/graphql/schemas/GEMINI_WEB_GRAPHQL/executeQuery');
-    assert.match(url.searchParams.get('query_signature'), /^2\//);
+    assert.equal(url.searchParams.get('query_signature'), '2/5lDNmBrHIZkSoin7wYb4bP/STTnKMgWgTsrorauoKeg=');
     assert.ok(JSON.parse(url.searchParams.get('variables')).g1Request);
     assert.equal(calls[0].init.headers.Cookie, 'c1');
     assert.equal(calls[0].init.proxy, 'http://127.0.0.1:7890');

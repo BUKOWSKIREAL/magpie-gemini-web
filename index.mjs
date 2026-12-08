@@ -426,7 +426,10 @@ export const GeminiWebPlugin = async (_input, options = {}) => {
         return {
           apiKey: c.key,
           baseURL: c.baseURL,
-          fetch: (input, init) => forwardManaged(input, init, getAuth, opts)
+          // Gemini Web allows 10 attachments, and a signed-in prompt over max_prompt_bytes is
+          // uploaded as message.txt, which takes one of those slots. AI Studio calls forward()
+          // without this flag.
+          fetch: (input, init) => forwardManaged(input, init, getAuth, { ...opts, maxImages: 'auto' })
         };
       },
       // Magpie's usage card: the 5-hour and weekly limits of each Google account in the local
