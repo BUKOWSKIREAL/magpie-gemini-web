@@ -72,6 +72,50 @@ function deltaFields(events) {
   return fields;
 }
 
+// One entry per SSE event: which delta fields that event carries, in field order.
+function shapes(events) {
+  return events.map(event => {
+    if (typeof event !== 'object' || event === null) return event;
+    const choice = event.choices?.[0];
+    const delta = choice?.delta;
+    const shape = {};
+    if (delta && typeof delta === 'object') {
+      for (const field of ['role', 'reasoning_content', 'reasoning', 'content']) {
+        if (typeof delta[field] === 'string') shape[field] = delta[field];
+      }
+    }
+    if (choice && choice.finish_reason != null) shape.finish_reason = choice.finish_reason;
+    if (event.usage) shape.usage = event.usage;
+    return shape;
+  });
+}
+
+function choiceShapes(events, index) {
+  const out = [];
+  for (const event of events) {
+    if (!event || typeof event !== 'object') continue;
+    for (const choice of event.choices ?? []) {
+      if ((choice?.index ?? 0) !== index) continue;
+      const delta = choice.delta;
+      const shape = {};
+      if (delta && typeof delta === 'object') {
+        for (const field of ['reasoning_content', 'reasoning', 'content']) {
+          if (typeof delta[field] === 'string') shape[field] = delta[field];
+        }
+      }
+      if (choice.finish_reason != null) shape.finish_reason = choice.finish_reason;
+      if (Object.keys(shape).length) out.push(shape);
+    }
+  }
+  return out;
+}
+
+// Gemini Web's default chat stream: strip citations, releasing a held reasoning tail before
+// the answer, then drop reasoning that still arrives after it.
+function geminiWebStream(body) {
+  return dropLateReasoning(citeStream(body, { releaseReasoningBeforeContent: true }));
+}
+
 const joined = (events, pick) => events.filter(e => typeof e === 'object').map(pick).filter(v => v !== undefined).join('');
 
 describe('29. Gemini citation markers are taken out of replies', () => {
@@ -117,6 +161,22 @@ describe('29. Gemini citation markers are taken out of replies', () => {
       assert.equal(events.find(e => e?.usage)?.usage.total_tokens, 3);
       assert.deepEqual(events.slice(-2), ['[DONE]', ': keep-alive']);
     }
+  });
+
+  it('holds a reasoning tail until the finish chunk unless Gemini Web asks to release it', async () => {
+    const text = sse([
+      chunk({ reasoning_content: 'hello [ci' }),
+      chunk({ content: 'A' }),
+      chunk({}, { finish_reason: 'stop' }),
+      '[DONE]'
+    ]);
+    const events = await readEvents(citeStream(streamOf(text, [text.length])));
+    assert.deepEqual(shapes(events), [
+      { reasoning_content: 'hello' },
+      { content: 'A' },
+      { reasoning_content: ' [ci', finish_reason: 'stop' },
+      '[DONE]'
+    ]);
   });
 
   it('puts what it holds in the chunk that finishes the choice, not after it', async () => {
@@ -338,6 +398,173 @@ describe('30. Gemini Web drops reasoning that arrives after the answer', () => {
     }
   });
 
+  it('keeps the reporter sequence on the default stripping path', async () => {
+    const events = reporter();
+    const text = sse(events);
+    const out = await readEvents(geminiWebStream(streamOf(text, [1, 5, 8])));
+    assert.deepEqual(shapes(out), [
+      { reasoning_content: 'initial' },
+      { content: 'A' },
+      { content: 'B' },
+      '[DONE]'
+    ]);
+    assert.equal(joined(out, e => e.choices?.[0]?.delta?.content), 'AB');
+  });
+
+  it('releases a held reasoning tail before the answer, including across split frames', async () => {
+    const text = sse([
+      chunk({ reasoning_content: 'hello [ci' }),
+      chunk({ content: 'A' }),
+      chunk({ reasoning_content: 'repeated' }),
+      chunk({}, { finish_reason: 'stop' }),
+      '[DONE]'
+    ]);
+    const expected = [
+      { reasoning_content: 'hello' },
+      { reasoning_content: ' [ci' },
+      { content: 'A' },
+      { finish_reason: 'stop' },
+      '[DONE]'
+    ];
+    for (const sizes of [[text.length], [1], [4, 9, 13, 2]]) {
+      const events = await readEvents(geminiWebStream(streamOf(text, sizes)));
+      assert.deepEqual(shapes(events), expected, String(sizes));
+    }
+    const crlf = text.replace(/\n/g, '\r\n');
+    assert.deepEqual(shapes(await readEvents(geminiWebStream(streamOf(crlf, [3, 8, 1])))), expected);
+  });
+
+  it('keeps a held reasoning tail that arrives before any answer, including on the finish chunk', async () => {
+    const open = await readEvents(geminiWebStream(streamOf(sse([
+      chunk({ reasoning_content: 'hello [ci' }),
+      '[DONE]'
+    ]), [5, 2])));
+    assert.deepEqual(shapes(open), [
+      { reasoning_content: 'hello' },
+      { reasoning_content: ' [ci' },
+      '[DONE]'
+    ]);
+    const finished = await readEvents(geminiWebStream(streamOf(sse([
+      chunk({ reasoning_content: 'hello [ci' }),
+      chunk({}, { finish_reason: 'stop' }),
+      '[DONE]'
+    ]), [8])));
+    assert.deepEqual(shapes(finished), [
+      { reasoning_content: 'hello' },
+      { reasoning_content: ' [ci', finish_reason: 'stop' },
+      '[DONE]'
+    ]);
+  });
+
+  it('keeps a trailing space that was held with a citation tail, ahead of the answer', async () => {
+    const events = await readEvents(geminiWebStream(streamOf(sse([
+      chunk({ role: 'assistant' }),
+      chunk({ reasoning_content: 'hello ' }),
+      chunk({ content: 'A' }),
+      chunk({ content: 'B' }),
+      {
+        id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'gemini-4-argon',
+        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+        usage: { total_tokens: 3 }
+      },
+      '[DONE]'
+    ]), [1, 6, 4])));
+    assert.deepEqual(shapes(events), [
+      { role: 'assistant' },
+      { reasoning_content: 'hello' },
+      { reasoning_content: ' ' },
+      { content: 'A' },
+      { content: 'B' },
+      { finish_reason: 'stop', usage: { total_tokens: 3 } },
+      '[DONE]'
+    ]);
+  });
+
+  it('keeps pre-answer reasoning that continues a held tail, and keeps a same-chunk tail', async () => {
+    const continued = await readEvents(geminiWebStream(streamOf(sse([
+      chunk({ reasoning_content: 'hello [ci' }),
+      chunk({ reasoning_content: 'repeated' }),
+      chunk({ content: 'A' }),
+      '[DONE]'
+    ]), [2, 7])));
+    assert.deepEqual(shapes(continued), [
+      { reasoning_content: 'hello' },
+      { reasoning_content: ' [cirepeated' },
+      { content: 'A' },
+      '[DONE]'
+    ]);
+    const same = await readEvents(geminiWebStream(streamOf(sse([
+      chunk({ reasoning_content: 'pre [ci', content: 'A' }),
+      chunk({ reasoning_content: 'after' }),
+      '[DONE]'
+    ]), [3, 5])));
+    assert.deepEqual(shapes(same), [
+      { reasoning_content: 'pre [ci', content: 'A' },
+      '[DONE]'
+    ]);
+  });
+
+  it('does not treat an empty content string as the answer when a reasoning tail is held', async () => {
+    const events = await readEvents(geminiWebStream(streamOf(sse([
+      chunk({ content: '', reasoning_content: 'hello [ci' }),
+      chunk({ content: 'A' }),
+      chunk({ reasoning_content: 'repeated' }),
+      '[DONE]'
+    ]), [6, 1])));
+    assert.deepEqual(shapes(events), [
+      { reasoning_content: 'hello', content: '' },
+      { reasoning_content: ' [ci' },
+      { content: 'A' },
+      '[DONE]'
+    ]);
+  });
+
+  it('drops a reasoning tail that a later event tries to flush between answer texts', async () => {
+    const events = await readEvents(geminiWebStream(streamOf(sse([
+      chunk({ reasoning_content: 'hello [ci' }),
+      chunk({ content: 'A' }),
+      chunk({ reasoning_content: 'late [ci' }),
+      chunk({ content: 'B' }),
+      '[DONE]'
+    ]), [5, 9, 2])));
+    assert.deepEqual(shapes(events), [
+      { reasoning_content: 'hello' },
+      { reasoning_content: ' [ci' },
+      { content: 'A' },
+      { content: 'B' },
+      '[DONE]'
+    ]);
+  });
+
+  it('releases each choice held reasoning tail on its own', async () => {
+    const events = await readEvents(geminiWebStream(streamOf(sse([
+      { id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'm', choices: [
+        { index: 0, delta: { reasoning_content: 'r0 [ci' } },
+        { index: 1, delta: { reasoning_content: 'r1 [ci' } }
+      ] },
+      { id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'm', choices: [
+        { index: 0, delta: { content: 'A' } }
+      ] },
+      { id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'm', choices: [
+        { index: 1, delta: { content: 'C' } },
+        { index: 0, delta: { reasoning_content: 'late0' } }
+      ] },
+      '[DONE]'
+    ]), [4, 8])));
+    assert.deepEqual(choiceShapes(events, 0), [
+      { reasoning_content: 'r0' },
+      { reasoning_content: ' [ci' },
+      { content: 'A' }
+    ]);
+    assert.deepEqual(choiceShapes(events, 1), [
+      { reasoning_content: 'r1' },
+      { reasoning_content: ' [ci' },
+      { content: 'C' }
+    ]);
+    assert.equal(JSON.stringify(events).includes('late0'), false);
+    assert.equal(events.at(-1), '[DONE]');
+  });
+
   describe('through forward()', () => {
     let server;
     let handler;
@@ -376,17 +603,21 @@ describe('30. Gemini Web drops reasoning that arrives after the answer', () => {
       script(200, 'text/event-stream; charset=utf-8', text);
 
       const stripped = parseEvents(await (await ask()).text());
-      assert.deepEqual(deltaFields(stripped), ['reasoning_content', 'content', 'content']);
+      assert.deepEqual(shapes(stripped), [
+        { reasoning_content: 'initial' },
+        { content: 'A' },
+        { content: 'B' },
+        '[DONE]'
+      ]);
       assert.equal(joined(stripped, e => e.choices?.[0]?.delta?.reasoning_content), 'initial');
       assert.equal(joined(stripped, e => e.choices?.[0]?.delta?.content), 'AB');
-      assert.equal(stripped.at(-1), '[DONE]');
 
       const raw = sse([events[0], events[1], events[3], events[4]]);
       script(200, 'text/event-stream; charset=utf-8', text);
       assert.equal(await (await ask({ stripCitations: false })).text(), raw);
     });
 
-    it('still flushes a citation hold from reasoning that arrived before the answer', async () => {
+    it('releases a held citation tail before the answer when stripping is on', async () => {
       script(200, 'text/event-stream', sse([
         chunk({ reasoning_content: 'hello [ci' }),
         chunk({ content: 'A' }),
@@ -394,10 +625,67 @@ describe('30. Gemini Web drops reasoning that arrives after the answer', () => {
         '[DONE]'
       ]));
       const events = parseEvents(await (await ask()).text());
-      assert.equal(joined(events, e => e.choices?.[0]?.delta?.reasoning_content), 'hello [ci');
-      assert.equal(joined(events, e => e.choices?.[0]?.delta?.content), 'A');
-      assert.equal(JSON.stringify(events).includes('repeated'), false);
-      assert.equal(events.at(-1), '[DONE]');
+      assert.deepEqual(shapes(events), [
+        { reasoning_content: 'hello' },
+        { reasoning_content: ' [ci' },
+        { content: 'A' },
+        '[DONE]'
+      ]);
+    });
+
+    it('does not carry a held citation tail on the finish chunk', async () => {
+      script(200, 'text/event-stream', sse([
+        chunk({ reasoning_content: 'hello [ci' }),
+        chunk({ content: 'A' }),
+        chunk({}, { finish_reason: 'stop' }),
+        '[DONE]'
+      ]));
+      const events = parseEvents(await (await ask()).text());
+      assert.deepEqual(shapes(events), [
+        { reasoning_content: 'hello' },
+        { reasoning_content: ' [ci' },
+        { content: 'A' },
+        { finish_reason: 'stop' },
+        '[DONE]'
+      ]);
+      assert.equal(events.find(e => e?.choices?.[0]?.finish_reason === 'stop').choices[0].delta.reasoning_content, undefined);
+    });
+
+    it('releases a trailing held space before the answer, not on the finish chunk', async () => {
+      script(200, 'text/event-stream', sse([
+        chunk({ role: 'assistant' }),
+        chunk({ reasoning_content: 'hello ' }),
+        chunk({ content: 'A' }),
+        chunk({ content: 'B' }),
+        {
+          id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'gemini-4-argon',
+          choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+          usage: { total_tokens: 3 }
+        },
+        '[DONE]'
+      ]));
+      const events = parseEvents(await (await ask()).text());
+      assert.deepEqual(shapes(events), [
+        { role: 'assistant' },
+        { reasoning_content: 'hello' },
+        { reasoning_content: ' ' },
+        { content: 'A' },
+        { content: 'B' },
+        { finish_reason: 'stop', usage: { total_tokens: 3 } },
+        '[DONE]'
+      ]);
+    });
+
+    it('leaves a partial reasoning delta whole when stripping is off', async () => {
+      const events = [
+        chunk({ reasoning_content: 'hello [ci' }),
+        chunk({ content: 'A' }),
+        chunk({ reasoning_content: 'repeated' }),
+        '[DONE]'
+      ];
+      const text = sse(events);
+      script(200, 'text/event-stream', text);
+      assert.equal(await (await ask({ stripCitations: false })).text(), sse([events[0], events[1], events[3]]));
     });
 
     it('leaves a whole chat completion untouched, reasoning included', async () => {
@@ -413,15 +701,25 @@ describe('30. Gemini Web drops reasoning that arrives after the answer', () => {
     });
 
     it('does not filter an AI Studio stream', async () => {
-      const text = sse(reporter({ finish_reason: null })) + ': ping\n\n';
-      script(200, 'text/event-stream', text);
       const studio = { ...settings({ baseURL, stripCitations: false }), nativeThinking: true };
-      const res = await forward(`${baseURL}/chat/completions`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model: 'gemini-4-argon', stream: true, messages: [{ role: 'user', content: 'hi' }] })
-      }, async () => ({ type: 'api', key: 'k', metadata: { baseURL } }), studio);
-      assert.equal(await res.text(), text);
+      const askStudio = body => {
+        script(200, 'text/event-stream', body);
+        return forward(`${baseURL}/chat/completions`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ model: 'gemini-4-argon', stream: true, messages: [{ role: 'user', content: 'hi' }] })
+        }, async () => ({ type: 'api', key: 'k', metadata: { baseURL } }), studio);
+      };
+      const text = sse(reporter({ finish_reason: null })) + ': ping\n\n';
+      assert.equal(await (await askStudio(text)).text(), text);
+      const partial = sse([
+        chunk({ reasoning_content: 'hello [ci' }),
+        chunk({ content: 'A' }),
+        chunk({ reasoning_content: 'repeated' }),
+        chunk({}, { finish_reason: 'stop' }),
+        '[DONE]'
+      ]);
+      assert.equal(await (await askStudio(partial)).text(), partial);
     });
 
     it('does not filter an error stream', async () => {
