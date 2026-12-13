@@ -445,6 +445,71 @@ describe('AI Studio Plugin & Models Unit Tests', () => {
     }
   });
 
+  it('lists Nano Banana 3 when the image model is also marked interactions_api', async () => {
+    // AIStudio2API v0.4.0 publishes gemini-nano-banana-3 as an image model and, when the AI Studio
+    // page lists it (flag 45898955), stamps interactions_api. That cap used to hide it: it is
+    // allowed on Deep Research only, and the id matches the nano-banana name filter once
+    // image_route is ignored. The id is not special-cased.
+    const catalog = JSON.parse(fs.readFileSync(new URL('./fixtures/studio-catalog-v0.2.12.json', import.meta.url), 'utf8'));
+    const banana = catalog.data.find(m => m.id === 'gemini-nano-banana-2.1');
+    const argon = catalog.data.find(m => m.id === 'gemini-4-argon');
+    const nano3 = {
+      ...banana,
+      id: 'gemini-nano-banana-3',
+      name: 'Nano Banana 3',
+      description: 'Gemini Nano Banana 3.',
+      input_token_limit: 131072,
+      output_token_limit: 65536,
+      capabilities: {
+        ...banana.capabilities,
+        interactions_api: true,
+        interaction_stream: true,
+        interaction_model: true
+      }
+    };
+    const withoutImageRoute = {
+      ...nano3,
+      id: 'gemini-nano-banana-3-unmarked',
+      capabilities: { chat_model: true, interactions_api: true, thinking: true, thinking_level: true }
+    };
+    const withSpeech = {
+      ...nano3,
+      id: 'gemini-nano-banana-3-speech',
+      capabilities: { ...nano3.capabilities, speech_route: true }
+    };
+    const textOnInteractions = {
+      ...argon,
+      id: 'gemini-4-argon-interactions',
+      capabilities: { ...argon.capabilities, interactions_api: true, interaction_model: true }
+    };
+    const c = { baseURL: serverURL, key: 'test-key' };
+    serverResponses['/v1/models'] = { status: 200, body: JSON.stringify({
+      data: [nano3, banana, argon, withoutImageRoute, withSpeech, textOnInteractions]
+    }) };
+    try {
+      const models = await listStudioModels(c, studioSettings());
+      assert.deepEqual(Object.keys(models).sort(), ['gemini-4-argon', 'gemini-nano-banana-2.1', 'gemini-nano-banana-3']);
+      const listed = models['gemini-nano-banana-3'];
+      assert.equal(listed.name, 'Nano Banana 3');
+      assert.equal(listed.api.npm, '@ai-sdk/google');
+      assert.equal(listed.api.url, serverURL);
+      assert.deepEqual(listed.limit, { context: 131072, output: 65536 });
+      assert.deepEqual(listed.capabilities.output, { text: true, image: true });
+      assert.equal(listed.capabilities.input.image, true);
+      assert.equal(listed.capabilities.attachment, true);
+      assert.equal(listed.capabilities.toolcall, false);
+      assert.deepEqual(listed.variants, models['gemini-nano-banana-2.1'].variants);
+      assert.equal(models['gemini-nano-banana-3-unmarked'], undefined);
+      assert.equal(models['gemini-nano-banana-3-speech'], undefined);
+      assert.equal(models['gemini-4-argon-interactions'], undefined);
+
+      const textOnly = await listStudioModels(c, studioSettings({ studio: { imageModels: false } }));
+      assert.deepEqual(Object.keys(textOnly), ['gemini-4-argon']);
+    } finally {
+      delete serverResponses['/v1/models'];
+    }
+  });
+
   it('uses catalog thinking levels, including v0.3.7 Extra High, and keeps the older fallback', async () => {
     const catalog = JSON.parse(fs.readFileSync(new URL('./fixtures/studio-catalog-v0.2.12.json', import.meta.url), 'utf8'));
     const base = catalog.data.find(m => m.id === 'gemini-4-argon');
