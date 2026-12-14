@@ -7,7 +7,7 @@
     "commit": "579d5d666378bcf4bf2747de8889b91d8995b698"
   },
   "goVersion": "1.27.1",
-  "patchSha256": "62beba301efe75bb0a2b072db2f80b90548d73ad3bbf7db954ca3bb8990ab7bd",
+  "patchSha256": "54ab7fc51cb1b9dc040d41310a12dd36b7e647d6e833a3dafa4a560d6a8d35a9",
   "binaries": {
     "darwin-arm64": {
       "asset": "gemini-web2api-go_v4.34.1-magpie.1_darwin_arm64",

@@ -45,7 +45,7 @@ it('ships pinned optimized and rollback downloads for all six supported targets'
   assert.equal(release.upstream.repository, 'https://github.com/zexadev/gemini-web2api-go.git');
   const patchHash = hash(fs.readFileSync(new URL('../patches/argon.patch', import.meta.url)));
   assert.equal(release.patchSha256, patchHash);
-  assert.equal(patchHash, '62beba301efe75bb0a2b072db2f80b90548d73ad3bbf7db954ca3bb8990ab7bd');
+  assert.equal(patchHash, '54ab7fc51cb1b9dc040d41310a12dd36b7e647d6e833a3dafa4a560d6a8d35a9');
   for (const pin of Object.values(release.binaries)) {
     assert.match(pin.asset, /4\.34\.1-magpie\.1/);
     assert.match(pin.sha256, /^[a-f0-9]{64}$/);

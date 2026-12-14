@@ -2127,15 +2127,23 @@ index daf7c59..e6091ea 100644
  	if err != nil || !strings.Contains(text, "Here is your image.") || !strings.Contains(text, "![image](data:image/png;base64,cG5n)") {
  		t.Fatalf("应返回正文加图片，得到 text=%q err=%v", text, err)
 diff --git a/internal/app/cookie_guard_test.go b/internal/app/cookie_guard_test.go
-index 4f13759..21f8953 100644
+index 4f13759..c401159 100644
 --- a/internal/app/cookie_guard_test.go
 +++ b/internal/app/cookie_guard_test.go
-@@ -106,14 +106,14 @@ func TestXSRFErrBlamesCookie(t *testing.T) {
+@@ -5,6 +5,7 @@ import (
+ 	"fmt"
+ 	"io"
+ 	"testing"
++	"time"
+ )
+ 
+ // 连续鉴权失败要自动停用，否则死号会一直排在挑号队列里，
+@@ -106,14 +107,14 @@ func TestXSRFErrBlamesCookie(t *testing.T) {
  		{"无 SNlM0e", fmt.Errorf("no SNlM0e in page (cookie expired or not signed in)"), true},
  		{"401", newAppPageStatusError(401, ""), true},
  		{"403", newAppPageStatusError(403, ""), true},
 -		{"302 跳登录", newAppPageStatusError(302, "https://accounts.google.com/ServiceLogin?continue=x"), true},
-+		{"302 跳登录（未标缺 OSID）", newAppPageStatusError(302, "https://accounts.google.com/ServiceLogin?continue=x"), false},
++		{"302 跳登录（未标缺 OSID）", newAppPageStatusError(302, "https://accounts.google.com/ServiceLogin?continue=x"), true},
  		{"302 跳 sorry", newAppPageStatusError(302, "https://www.google.com/sorry/index?continue=x&q=y"), false},
  		{"302 无 Location", newAppPageStatusError(302, ""), false},
  		{"429", newAppPageStatusError(429, ""), false},
@@ -2143,16 +2151,16 @@ index 4f13759..21f8953 100644
  		{"EOF", fmt.Errorf(`Get "https://gemini.google.com/app": %w`, io.EOF), false},
  		{"包一层的 sorry", fmt.Errorf("wrap: %w", newAppPageStatusError(302, "https://www.google.com/sorry/")), false},
 -		{"包一层的登录", fmt.Errorf("wrap: %w", newAppPageStatusError(302, "https://accounts.google.com/v3/signin")), true},
-+		{"包一层的登录（未标缺 OSID）", fmt.Errorf("wrap: %w", newAppPageStatusError(302, "https://accounts.google.com/v3/signin")), false},
++		{"包一层的登录（未标缺 OSID）", fmt.Errorf("wrap: %w", newAppPageStatusError(302, "https://accounts.google.com/v3/signin")), true},
  		{"nil", nil, false},
  		{"其它", errors.New("proxy connect failed"), false},
  	}
-@@ -141,9 +141,52 @@ func TestExplainCookieFailureSorry(t *testing.T) {
+@@ -141,9 +142,128 @@ func TestExplainCookieFailureSorry(t *testing.T) {
  		t.Errorf("sorry 302: got %q", got)
  	}
  	got = explainCookieFailure(newAppPageStatusError(302, "https://accounts.google.com/ServiceLogin"))
 -	if got != "cookie 无效：被重定向到登录页" {
-+	if got != "抓 /app 跳到了登录页。cookie 里有 OSID 时这不一定是失效，不计入自动停用；对话也失败再重新导出" {
++	if got != "抓 /app 跳到了登录页。还有没被拒绝的 XSRF token 时对话继续用旧 token，不计入自动停用；没有可用 token 时计入自动停用" {
  		t.Errorf("login 302: got %q", got)
  	}
 +	got = explainCookieFailure(newAppPageStatusError(302, "https://example.test/login"))
@@ -2161,25 +2169,52 @@ index 4f13759..21f8953 100644
 +	}
 +}
 +
-+// 带 OSID 的登录页 302 不算 cookie 失效：连着多次也不能停用，否则定时保活会停。
-+// 缺 OSID 的同一跳转仍然算，连续达到阈值就停用。
-+func TestLoginRedirectWithOSIDDoesNotDisable(t *testing.T) {
++// 没有可交回的 token 时，带 OSID 的登录页跳转也是死号：客户端不跟随重定向，
++// 到不了「200 但没有 SNlM0e」，连着达到阈值就要停用。
++// 缓存里还有没被拒绝的 token 时，同一次跳转不计入，账号保持启用。
++// 缺 OSID 的跳转始终计入。
++func TestLoginRedirectDisablesOnlyWithoutToken(t *testing.T) {
 +	withOSID := "SAPISID=aaa; __Secure-1PSID=bbb; OSID=ccc"
-+	id, err := accountAdd("live-redirect", withOSID, "")
++	id, err := accountAdd("dead-redirect", withOSID, "")
 +	if err != nil {
 +		t.Fatalf("插账号失败: %v", err)
 +	}
 +	t.Cleanup(func() { _ = accountDelete(id) })
 +
 +	login := "https://accounts.google.com/ServiceLogin?passive=1209600"
-+	for i := 0; i < maxCookieAuthFailures+2; i++ {
-+		e := appPageError(302, login, withOSID)
-+		if xsrfErrBlamesCookie(e) {
-+			markAccountResult(id, false, e.Error())
-+		}
++	redirect := appPageError(302, login, withOSID)
++	if !xsrfErrBlamesCookie(redirect) || redirect.MissingOSID {
++		t.Fatalf("没有 token 的登录页跳转应计入且不是缺 OSID: %+v", redirect)
 +	}
-+	if a := accountByID(id); a == nil || a.Status != "enabled" || a.FailCount != 0 {
-+		t.Fatalf("带 OSID 的 302 不该停用, got %+v", a)
++	for i := 0; i < maxCookieAuthFailures; i++ {
++		markAccountResult(id, false, redirect.Error())
++	}
++	if a := accountByID(id); a == nil || a.Status != "disabled" {
++		t.Fatalf("没有 token 的登录页跳转连续 %d 次应停用, got %+v", maxCookieAuthFailures, a)
++	}
++
++	live := "SAPISID=lll; __Secure-1PSID=mmm; OSID=nnn"
++	idLive, err := accountAdd("live-redirect", live, "")
++	if err != nil {
++		t.Fatalf("插账号失败: %v", err)
++	}
++	t.Cleanup(func() { _ = accountDelete(idLive) })
++	key := xsrfKey(live, 0)
++	xsrfMu.Lock()
++	xsrfCache[key] = xsrfEntry{token: "still-good", fetched: time.Now().Add(-xsrfTTL - time.Minute)}
++	xsrfMu.Unlock()
++	t.Cleanup(func() { invalidateXSRF(live) })
++	if !xsrfTokenUsable(live, 0) {
++		t.Fatal("过了 TTL 的未拒绝 token 仍应可用")
++	}
++	for i := 0; i < maxCookieAuthFailures+2; i++ {
++		if xsrfTokenUsable(live, 0) && loginRedirectErr(appPageError(302, login, live)) {
++			continue
++		}
++		markAccountResult(idLive, false, "login")
++	}
++	if a := accountByID(idLive); a == nil || a.Status != "enabled" || a.FailCount != 0 {
++		t.Fatalf("还有可用 token 时登录页跳转不该停用, got %+v", a)
 +	}
 +
 +	without := "SAPISID=ddd; __Secure-1PSID=eee"
@@ -2198,16 +2233,89 @@ index 4f13759..21f8953 100644
 +	if a := accountByID(id2); a == nil || a.Status != "disabled" {
 +		t.Fatalf("缺 OSID 连续 %d 次应停用, got %+v", maxCookieAuthFailures, a)
 +	}
++}
++
++// 检测走真实的 /app 抓取。有可用 token 时登录页跳转不停用、不丢掉 token；
++// 没有 token 时同一次跳转连续达到阈值就停用。
++func TestCheckAccountCookieLoginRedirect(t *testing.T) {
++	old := fetchAppTokensFn
++	t.Cleanup(func() { fetchAppTokensFn = old })
++	login := "https://accounts.google.com/ServiceLogin?passive=1"
++
++	live := "SAPISID=chk; __Secure-1PSID=ps; OSID=o"
++	id, err := accountAdd("chk-live", live, "")
++	if err != nil {
++		t.Fatalf("插账号失败: %v", err)
++	}
++	t.Cleanup(func() { _ = accountDelete(id) })
++	key := xsrfKey(live, 0)
++	xsrfMu.Lock()
++	xsrfCache[key] = xsrfEntry{token: "keep", fetched: time.Now()}
++	xsrfMu.Unlock()
++	t.Cleanup(func() { invalidateXSRF(live) })
++	fetchAppTokensFn = func(string, int, string) (xsrfEntry, error) {
++		return xsrfEntry{}, appPageError(302, login, live)
++	}
++	a := accountByID(id)
++	for i := 0; i < maxCookieAuthFailures+2; i++ {
++		if c := checkAccountCookie(*a); c.OK {
++			t.Fatalf("跳登录不该报有效: %+v", c)
++		}
++	}
++	if got := accountByID(id); got == nil || got.Status != "enabled" || got.FailCount != 0 {
++		t.Fatalf("有 token 时检测不该停用, got %+v", got)
++	}
++	if !xsrfTokenUsable(live, 0) {
++		t.Fatal("检测不该丢掉还能用的 token")
++	}
++
++	dead := "SAPISID=chk2; __Secure-1PSID=ps2; OSID=o2"
++	id2, err := accountAdd("chk-dead", dead, "")
++	if err != nil {
++		t.Fatalf("插账号失败: %v", err)
++	}
++	t.Cleanup(func() { _ = accountDelete(id2) })
++	a2 := accountByID(id2)
++	for i := 0; i < maxCookieAuthFailures; i++ {
++		checkAccountCookie(*a2)
++	}
++	if got := accountByID(id2); got == nil || got.Status != "disabled" {
++		t.Fatalf("没有 token 的登录页跳转连续 %d 次应停用, got %+v", maxCookieAuthFailures, got)
++	}
  }
  
  // 跳登录页且 cookie 里没 OSID 要点名缺 OSID；有 OSID、或跳的是 /sorry，都不能误报。
 diff --git a/internal/app/cookie_pool.go b/internal/app/cookie_pool.go
-index 3ceacc7..bd8de40 100644
+index 3ceacc7..5e14e56 100644
 --- a/internal/app/cookie_pool.go
 +++ b/internal/app/cookie_pool.go
-@@ -667,6 +667,9 @@ func checkAccountCookie(a CookieAccount) CookieCheck {
+@@ -655,18 +655,28 @@ func checkAccountCookie(a CookieAccount) CookieCheck {
+ 		name = "直连"
+ 	}
+ 
+-	// 先作废缓存，否则可能拿到几分钟前的旧结论，检测就没意义了
+-	invalidateXSRF(a.Cookie)
+-	_, err = getXSRF(a.Cookie, a.AuthUser, proxyURL)
++	// 直接抓页面，不走 getXSRF 的缓存命中：检测要的是现在的 /app，不是几分钟前的 token。
++	// 也不先 invalidate。登录页跳转时，缓存里还有没被拒绝的 token 就留着给对话用，
++	// 并且不计入自动停用；没有可交回的 token 才记失败。硬失效照旧丢掉缓存并记失败。
++	e, err := fetchAppTokensFn(a.Cookie, a.AuthUser, proxyURL)
+ 	took := time.Since(t0).Milliseconds()
+ 	if err != nil {
+-		// 断网、被拦这类不是 cookie 的错，不动健康度（也不算成功）
+-		if xsrfErrBlamesCookie(err) {
++		switch {
++		case hardCookieDeath(err):
++			invalidateXSRF(a.Cookie)
++			markAccountResult(a.ID, false, err.Error())
++		case loginRedirectErr(err) && !xsrfTokenUsable(a.Cookie, a.AuthUser):
+ 			markAccountResult(a.ID, false, err.Error())
+ 		}
  		return CookieCheck{Detail: explainCookieFailure(err), ProxyName: name, TookMs: took}
  	}
++	xsrfMu.Lock()
++	xsrfCache[xsrfKey(a.Cookie, a.AuthUser)] = e
++	xsrfMu.Unlock()
  	markAccountResult(a.ID, true, "")
 +	if picked.ID > 0 && a.ProxyID != picked.ID {
 +		bindAccountProxy(a.ID, picked.ID)
@@ -2215,43 +2323,66 @@ index 3ceacc7..bd8de40 100644
  	detail := "登录态有效"
  	if extractSAPISID(a.Cookie) == "" {
  		detail += "，但缺 SAPISID（算不出授权头，部分接口会被当匿名）"
-@@ -685,6 +688,8 @@ func explainCookieFailure(err error) string {
+@@ -685,6 +695,8 @@ func explainCookieFailure(err error) string {
  		return "出口被上游限流，换个代理再试（不是 cookie 的问题）"
  	case strings.Contains(msg, "缺 OSID"):
  		return "cookie 缺 OSID：gemini.google.com 现在要求这一项，请在 gemini.google.com 页面重新导出"
 +	case strings.Contains(msg, "HTTP 302") && strings.Contains(msg, "accounts.google.com"):
-+		return "抓 /app 跳到了登录页。cookie 里有 OSID 时这不一定是失效，不计入自动停用；对话也失败再重新导出"
++		return "抓 /app 跳到了登录页。还有没被拒绝的 XSRF token 时对话继续用旧 token，不计入自动停用；没有可用 token 时计入自动停用"
  	case strings.Contains(msg, "HTTP 302"):
  		return "cookie 无效：被重定向到登录页"
  	default:
-@@ -795,10 +800,11 @@ func updateAccountCookie(id int64, cookie string) {
+@@ -793,13 +805,9 @@ func updateAccountCookie(id int64, cookie string) {
+ 	_, _ = getDB().Exec(`UPDATE accounts SET cookie=? WHERE id=?`, cookie, id)
+ }
  
- // xsrfErrBlamesCookie 判断取 XSRF（抓 /app）失败是不是 cookie 的错。
- //
+-// xsrfErrBlamesCookie 判断取 XSRF（抓 /app）失败是不是 cookie 的错。
+-//
 -// 只有这几种算：页面打开了但没有 SNlM0e（被当匿名）、401/403、3xx 跳到
 -// accounts.google.com（登录页）。网络层错误（EOF、超时、代理连不上）、跳
 -// /sorry、429、5xx 都是出口或上游的问题，算进 fail_count 会让好号在断网或
 -// 代理抖动时连续 3 次被自动停用。
-+// 只有这几种算：页面打开了但没有 SNlM0e（被当匿名）、401/403、缺 OSID 导致的
-+// 登录页跳转。网络层错误（EOF、超时、代理连不上）、跳 /sorry、429、5xx 都是
-+// 出口或上游的问题。带 OSID 仍 302 到 accounts.google.com 也不算：这种时候
-+// 轮转和对话往往还成功，算进 fail_count 会连停 3 次。停用后 rotateAllAccounts
-+// 不再刷这个号，约 30 分钟的 __Secure-1PSIDTS 到期，登录态才真的没了。
- func xsrfErrBlamesCookie(err error) bool {
+-func xsrfErrBlamesCookie(err error) bool {
++// hardCookieDeath 是页面已经证明 cookie 不能用：没有 SNlM0e、401/403、缺 OSID。
++// 登录页跳转不算在这里。客户端不跟随重定向，302 到不了「200 但没有 SNlM0e」。
++func hardCookieDeath(err error) bool {
  	if err == nil {
  		return false
-@@ -813,12 +819,23 @@ func xsrfErrBlamesCookie(err error) bool {
- 	switch {
- 	case se.Status == 401 || se.Status == 403:
- 		return true
+ 	}
+@@ -810,13 +818,39 @@ func xsrfErrBlamesCookie(err error) bool {
+ 	if !errors.As(err, &se) {
+ 		return false
+ 	}
+-	switch {
+-	case se.Status == 401 || se.Status == 403:
+-		return true
 -	case se.Status >= 300 && se.Status < 400:
 -		return strings.HasPrefix(se.Location, "accounts.google.com")
-+	case se.MissingOSID:
-+		return true
++	return se.Status == 401 || se.Status == 403 || se.MissingOSID
++}
++
++// loginRedirectErr 是带了 OSID（或至少没被标成缺 OSID）仍 302 到 accounts.google.com。
++// 有还能用的 token 时这不一定是失效；没有可交回的 token 时，它就是死号的证据。
++func loginRedirectErr(err error) bool {
++	var se *appPageStatusError
++	if !errors.As(err, &se) {
++		return false
  	}
- 	return false
- }
- 
+-	return false
++	return se.Status >= 300 && se.Status < 400 &&
++		strings.HasPrefix(se.Location, "accounts.google.com") && !se.MissingOSID
++}
++
++// xsrfErrBlamesCookie 判断取 XSRF（抓 /app）失败是不是 cookie 的错。
++//
++// 算的几种：页面打开了但没有 SNlM0e、401/403、缺 OSID，以及没有可交回 token 时
++// 调用方收到的登录页跳转。网络层错误（EOF、超时、代理连不上）、跳 /sorry、429、5xx
++// 都是出口或上游的问题。getXSRF 在还有没被拒绝的 token 时会吞掉登录页跳转并交回
++// 旧 token，那种失败到不了这里，也就不会连停 3 次、停掉 __Secure-1PSIDTS 轮换。
++func xsrfErrBlamesCookie(err error) bool {
++	return hardCookieDeath(err) || loginRedirectErr(err)
++}
++
 +// storeRotatedCookie 把保活换到的 cookie 写回账号。
 +//
 +// 身份对不上时 updateAccountCookie 会丢掉这次写入。这里不碰 XSRF 缓存：
@@ -2261,13 +2392,11 @@ index 3ceacc7..bd8de40 100644
 +		return
 +	}
 +	updateAccountCookie(id, cookie)
-+}
-+
+ }
+ 
  // accountSyncResult 是 accountSync 的结果：动作是 added / updated / unchanged。
- type accountSyncResult struct {
- 	ID     int64  `json:"id"`
 diff --git a/internal/app/gemini.go b/internal/app/gemini.go
-index 64c84f7..a43c6eb 100644
+index 64c84f7..77310a3 100644
 --- a/internal/app/gemini.go
 +++ b/internal/app/gemini.go
 @@ -15,6 +15,7 @@ import (
@@ -2494,7 +2623,7 @@ index 64c84f7..a43c6eb 100644
  				break
  			}
  			if !retryAfterTimeout(err) {
-@@ -1008,7 +1012,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -1008,17 +1012,20 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  			}
  			if attempt < rtCfg().RetryAttempts-1 {
  				logf("retry %d/%d: %v", attempt+1, rtCfg().RetryAttempts, err)
@@ -2505,7 +2634,30 @@ index 64c84f7..a43c6eb 100644
  			}
  			continue
  		}
-@@ -1037,7 +1043,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+ 		if statusCode != 200 {
+-			// token 过期时上游回 400 + xsrf。作废缓存重取一次再打，
++			// token 过期时上游回 400 + xsrf。先重抓再决定要不要丢掉旧 token，
+ 			// 这种自愈不算进重试预算，否则一次过期就吃掉全部重试。
++			// 重抓若是网络错误或登录页跳转，recoverXSRF 仍交回旧 token 再试一次；
++			// 先 invalidate 会让这次跳转把还能用的 token 直接扔掉。
+ 			if statusCode == 400 && isXSRFError(string(raw)) && cookieStr != "" && !xsrfRetried {
+ 				xsrfRetried = true
+-				invalidateXSRF(cookieStr)
+-				if tok, e := getXSRF(cookieStr, authUser, proxyURL); e == nil {
++				if tok, e := recoverXSRF(cookieStr, authUser, proxyURL); e == nil {
+ 					body = buildBody(tok)
+ 					geminiHeaders = buildGeminiHeaders(cookieStr, sapisid, mc.HexID)
+ 					setAuthUserHeaders(geminiHeaders, authUser)
+@@ -1026,6 +1033,8 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+ 					geminiHeaders["x-goog-ext-525005358-jspb"] = sessionHeader
+ 					attempt--
+ 					continue
++				} else if xsrfErrBlamesCookie(e) {
++					markCookieByStatus(cookieID, 401, e.Error())
+ 				}
+ 			}
+ 			lastErr = fmt.Errorf("upstream HTTP %d: %s", statusCode, truncate(string(raw), 200))
+@@ -1037,7 +1046,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  				break
  			}
  			if attempt < rtCfg().RetryAttempts-1 {
@@ -2516,7 +2668,7 @@ index 64c84f7..a43c6eb 100644
  			}
  			continue
  		}
-@@ -1065,7 +1073,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -1065,7 +1076,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  			}
  			if attempt < rtCfg().RetryAttempts-1 {
  				logf("retry %d/%d: 空响应（无内容帧，%d 字节）", attempt+1, rtCfg().RetryAttempts, len(raw))
@@ -2527,7 +2679,7 @@ index 64c84f7..a43c6eb 100644
  			}
  			continue
  		}
-@@ -1077,7 +1087,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -1077,7 +1090,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  			}
  			if attempt < rtCfg().RetryAttempts-1 {
  				logf("retry %d/%d: %v", attempt+1, rtCfg().RetryAttempts, lastErr)
@@ -2538,7 +2690,15 @@ index 64c84f7..a43c6eb 100644
  			}
  			continue
  		}
-@@ -1148,6 +1160,82 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -1085,6 +1100,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+ 			recordProxyResult(picked.ID, true, "")
+ 		}
+ 		markCookieByStatus(cookieID, 200, "")
++		acceptXSRF(cookieStr, authUser)
+ 		result := &StreamResult{
+ 			Emitted:          tracker.emitted,
+ 			EmittedReasoning: rtracker.emitted,
+@@ -1148,6 +1164,82 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  	return attrib(lastErr)
  }
  
@@ -2621,7 +2781,7 @@ index 64c84f7..a43c6eb 100644
  // upstreamModelRe 匹配响应帧里服务端自报的模型显示名（帧的 [42] 位）。
  // 形如 ...,"fbb127bbb056c959",null,null,"3.6 Flash",true,...
  var upstreamModelRe = regexp.MustCompile(`\\"[0-9a-f]{16}\\",null,null,\\"([^"\\]{1,40})\\"`)
-@@ -1228,11 +1316,140 @@ func setAuthUserHeaders(h map[string]string, authuser int) {
+@@ -1228,11 +1320,140 @@ func setAuthUserHeaders(h map[string]string, authuser int) {
  // 实测号活一两小时就失效 —— 所以这些必须收下来并写回账号。
  func doGeminiRequest(endpoint, body string, headers map[string]string, proxyURL string,
  	onLine func(string) error) (int, []byte, int64, []string, error) {
@@ -2763,7 +2923,7 @@ index 64c84f7..a43c6eb 100644
  		if err != nil {
  			return 0, nil, 0, nil, err
  		}
-@@ -1240,21 +1457,21 @@ func doGeminiRequest(endpoint, body string, headers map[string]string, proxyURL
+@@ -1240,21 +1461,21 @@ func doGeminiRequest(endpoint, body string, headers map[string]string, proxyURL
  		for k, v := range headers {
  			req.Header.Set(k, v)
  		}
@@ -2790,7 +2950,7 @@ index 64c84f7..a43c6eb 100644
  	if err != nil {
  		return 0, nil, 0, nil, err
  	}
-@@ -1262,15 +1479,15 @@ func doGeminiRequest(endpoint, body string, headers map[string]string, proxyURL
+@@ -1262,15 +1483,15 @@ func doGeminiRequest(endpoint, body string, headers map[string]string, proxyURL
  	for k, v := range headers {
  		req.Header.Set(k, v)
  	}
@@ -2810,7 +2970,7 @@ index 64c84f7..a43c6eb 100644
  	}
  	return resp.StatusCode, raw, ttfb, resp.Header.Values("Set-Cookie"), nil
  }
-@@ -1608,7 +1825,8 @@ func extractResponseText(raw string) string {
+@@ -1608,7 +1829,8 @@ func extractResponseText(raw string) string {
  				// 整条回复都是代码执行产物（问数学/算式时模型直接跑代码），清洗后被剥空。
  				// 别返回空——那样 callGemini 会当"无内容帧"报 502，用户看到的是调用失败。
  				// 回退：只把 ?code_reference/stdout 标记去掉、保留代码和结果，当普通代码块给。
@@ -2820,7 +2980,7 @@ index 64c84f7..a43c6eb 100644
  			}
  			return cleaned
  		}
-@@ -1622,32 +1840,13 @@ var codeArtifactRe = regexp.MustCompile("(?s)```(?:python|javascript|text)\\?cod
+@@ -1622,32 +1844,13 @@ var codeArtifactRe = regexp.MustCompile("(?s)```(?:python|javascript|text)\\?cod
  // 用于清洗后为空时的回退：把标记降级成普通 ```python，保留代码/结果不整条清空。
  var codeMarkerRe = regexp.MustCompile("```(python|javascript|text)\\?code_(?:reference|stdout)&code_event_index=\\d+")
  
@@ -4710,10 +4870,10 @@ index ca498f6..cf98455 100644
  			return res, nil
  		}
 diff --git a/internal/app/xsrf.go b/internal/app/xsrf.go
-index e898920..c3f3781 100644
+index e898920..06f6e47 100644
 --- a/internal/app/xsrf.go
 +++ b/internal/app/xsrf.go
-@@ -32,25 +32,27 @@ var (
+@@ -32,25 +32,31 @@ var (
  var errMissingXSRFToken = errors.New("no SNlM0e in page (cookie expired or not signed in)")
  
  type xsrfEntry struct {
@@ -4728,6 +4888,9 @@ index e898920..c3f3781 100644
 +	pctx       string // 上传文件用的 X-Client-Pctx 头
 +	fetched    time.Time
 +	refreshing bool // 后台刷新正在飞，避免并发请求重复抓页面
++	// rejected：上游对这个 token 回过 400 xsrf，且当时重抓 /app 跳到了登录页。
++	// 这一次请求还可以再用它试一次；再失败就不再把它当成还能用的 token。
++	rejected bool
  }
  
  // 页面上的 token 没写明有效期，取个保守值定期重取。
@@ -4744,10 +4907,11 @@ index e898920..c3f3781 100644
 -)
 +// /app 页面约 770KB，抓一次 1-3 秒，不能放在请求的关键路径上；但同步重抓顺带
 +// 起到「cookie 还活着吗」的探测作用（失效的号抓不到 SNlM0e）。后台刷新把这个探测
-+// 挪出关键路径。只有 xsrfErrBlamesCookie 认的失败才丢掉缓存（没有 SNlM0e、401/403、
-+// 缺 OSID）：否则失效的号会一直拿着旧 token 被当成已登录。网络错误，以及带 OSID 仍
-+// 302 到登录页，都留着旧 token——那种 302 时轮转和对话往往还成功，丢掉缓存会迫使
-+// 下一请求再抓 /app，连着三次就被自动停用，定时保活也停了。请求本身仍立刻返回旧 token。
++// 挪出关键路径。硬失效（没有 SNlM0e、401/403、缺 OSID）才丢掉缓存，否则失效的号
++// 会一直拿着旧 token 被当成已登录。网络错误，以及还没被拒绝的 token 遇上登录页
++// 跳转，都留着旧 token，过了 xsrfTTL 也继续交给对话用——那种跳转时轮转和对话往往
++// 还成功。没有可交回的 token 时，登录页跳转要返回给调用方计入自动停用，否则只剩
++// 302 的死号会一直被挑中。请求本身在缓存还有效时仍立刻返回旧 token。
 +const xsrfRefreshAfter = 5 * time.Minute
  
 -// fetchAppTokensFn 便于测试替换。
@@ -4755,7 +4919,7 @@ index e898920..c3f3781 100644
  var fetchAppTokensFn = fetchAppTokens
  
  var snlm0eRe = regexp.MustCompile(`"SNlM0e":"([^"]{10,200})"`)
-@@ -61,8 +63,18 @@ var pushIDRe = regexp.MustCompile(`"qKIAYe":"([^"]{4,400})"`)
+@@ -61,8 +67,18 @@ var pushIDRe = regexp.MustCompile(`"qKIAYe":"([^"]{4,400})"`)
  var pctxRe = regexp.MustCompile(`"Ylro7b":"([^"]{4,400})"`)
  
  // cookieKey 用 cookie 的短摘要当缓存键，避免把整串凭证塞进 map key。
@@ -4775,7 +4939,7 @@ index e898920..c3f3781 100644
  	return hex.EncodeToString(sum[:8])
  }
  
-@@ -106,17 +118,9 @@ func getXSRF(cookie string, authuser int, proxyURL string) (string, error) {
+@@ -106,20 +122,15 @@ func getXSRF(cookie string, authuser int, proxyURL string) (string, error) {
  	}
  	key := xsrfKey(cookie, authuser)
  
@@ -4794,7 +4958,13 @@ index e898920..c3f3781 100644
  
  	e, err := fetchAppTokensFn(cookie, authuser, proxyURL)
  	if err != nil {
-@@ -128,25 +132,53 @@ func getXSRF(cookie string, authuser int, proxyURL string) (string, error) {
++		if kept, ok := retainXSRF(key, err); ok {
++			return kept.token, nil
++		}
+ 		return "", err
+ 	}
+ 	xsrfMu.Lock()
+@@ -128,25 +139,137 @@ func getXSRF(cookie string, authuser int, proxyURL string) (string, error) {
  	return e.token, nil
  }
  
@@ -4802,12 +4972,71 @@ index e898920..c3f3781 100644
 -// 照常用，到期后由下一个请求同步重抓，跟原来一样报错。
 -func refreshXSRF(key, cookie string, authuser int, proxyURL string) {
 -	fresh, err := fetchAppTokensFn(cookie, authuser, proxyURL)
++// recoverXSRF 在上游回 400 xsrf 之后重取 token。先抓页面，成功才换缓存。
++// 抓失败只要不是硬失效，就把原来的 token 交回去，这次请求还能再试。
++// 登录页跳转会把该条目标成 rejected：这一次仍返回它，下次再跳登录就不再交回。
++func recoverXSRF(cookie string, authuser int, proxyURL string) (string, error) {
++	key := xsrfKey(cookie, authuser)
++	e, err := fetchAppTokensFn(cookie, authuser, proxyURL)
++	if err == nil && e.token != "" {
++		xsrfMu.Lock()
++		xsrfCache[key] = e
++		xsrfMu.Unlock()
++		return e.token, nil
++	}
++	if err == nil {
++		err = errMissingXSRFToken
++	}
++	if hardCookieDeath(err) {
++		xsrfMu.Lock()
++		delete(xsrfCache, key)
++		xsrfMu.Unlock()
++		return "", err
++	}
+ 	xsrfMu.Lock()
+ 	defer xsrfMu.Unlock()
+-	if err != nil {
+-		if cur, ok := xsrfCache[key]; ok {
+-			cur.refreshing = false
+-			xsrfCache[key] = cur
+-		}
+-		logf("[xsrf] 后台提前刷新失败，旧 token 继续用到过期: %v", err)
++	cur, ok := xsrfCache[key]
++	if !ok || cur.token == "" {
++		return "", err
++	}
++	if loginRedirectErr(err) {
++		cur.rejected = true
++	}
++	cur.refreshing = false
++	if time.Since(cur.fetched) >= xsrfTTL {
++		cur.fetched = time.Now()
++	}
++	xsrfCache[key] = cur
++	return cur.token, nil
++}
++
++// acceptXSRF 记下这个 token 刚刚被对话接受，清掉 rejected。
++func acceptXSRF(cookie string, authuser int) {
++	if cookie == "" {
+ 		return
+ 	}
+-	xsrfCache[key] = fresh
++	key := xsrfKey(cookie, authuser)
++	xsrfMu.Lock()
++	if cur, ok := xsrfCache[key]; ok && cur.rejected {
++		cur.rejected = false
++		xsrfCache[key] = cur
++	}
++	xsrfMu.Unlock()
++}
++
 +// cachedAppTokens 返回未过期的缓存项；过了 xsrfRefreshAfter 时顺带踢一次后台刷新。
 +func cachedAppTokens(key, cookie string, authuser int, proxyURL string) (xsrfEntry, bool) {
 +	xsrfMu.Lock()
 +	defer xsrfMu.Unlock()
 +	e, ok := xsrfCache[key]
-+	if !ok || time.Since(e.fetched) >= xsrfTTL {
++	if !ok || e.rejected || e.token == "" || time.Since(e.fetched) >= xsrfTTL {
 +		return xsrfEntry{}, false
 +	}
 +	if !e.refreshing && time.Since(e.fetched) >= xsrfRefreshAfter {
@@ -4818,10 +5047,10 @@ index e898920..c3f3781 100644
 +	return e, true
 +}
 +
-+// refreshAppTokens 后台重抓页面。cookie 确已失效才丢掉缓存；其余失败留着旧 token。
++// refreshAppTokens 后台重抓页面。硬失效才丢掉缓存；其余失败留着旧 token。
 +func refreshAppTokens(key, cookie string, authuser int, proxyURL string) {
 +	if err := storeAppTokens(key, cookie, authuser, proxyURL); err != nil {
-+		if xsrfErrBlamesCookie(err) {
++		if hardCookieDeath(err) {
 +			logf("[xsrf] 后台刷新失败，已作废缓存: %v", err)
 +			return
 +		}
@@ -4831,23 +5060,51 @@ index e898920..c3f3781 100644
 +
 +func storeAppTokens(key, cookie string, authuser int, proxyURL string) error {
 +	e, err := fetchAppTokensFn(cookie, authuser, proxyURL)
- 	xsrfMu.Lock()
- 	defer xsrfMu.Unlock()
- 	if err != nil {
--		if cur, ok := xsrfCache[key]; ok {
-+		if xsrfErrBlamesCookie(err) {
-+			delete(xsrfCache, key)
-+		} else if cur, ok := xsrfCache[key]; ok {
- 			cur.refreshing = false
- 			xsrfCache[key] = cur
- 		}
--		logf("[xsrf] 后台提前刷新失败，旧 token 继续用到过期: %v", err)
--		return
++	if err != nil {
++		retainXSRF(key, err)
 +		return err
- 	}
--	xsrfCache[key] = fresh
++	}
++	xsrfMu.Lock()
 +	xsrfCache[key] = e
++	xsrfMu.Unlock()
 +	return nil
++}
++
++// retainXSRF 在重抓 /app 失败时决定缓存怎么留。
++//
++// 硬失效删掉。网络错误，或还没被拒绝的 token 遇上登录页跳转，留着并交回；
++// 已经过了 xsrfTTL 就把 fetched 拨到现在，免得之后每个请求都同步再抓一次。
++// 被拒绝过的 token 再遇到登录页跳转时不交回：调用方没有可用 token，会计入停用。
++func retainXSRF(key string, err error) (xsrfEntry, bool) {
++	xsrfMu.Lock()
++	defer xsrfMu.Unlock()
++	if hardCookieDeath(err) {
++		delete(xsrfCache, key)
++		return xsrfEntry{}, false
++	}
++	cur, ok := xsrfCache[key]
++	if !ok || cur.token == "" {
++		return xsrfEntry{}, false
++	}
++	cur.refreshing = false
++	if loginRedirectErr(err) && cur.rejected {
++		xsrfCache[key] = cur
++		return xsrfEntry{}, false
++	}
++	if time.Since(cur.fetched) >= xsrfTTL {
++		cur.fetched = time.Now()
++	}
++	xsrfCache[key] = cur
++	return cur, true
++}
++
++// xsrfTokenUsable 报告缓存里还有没有对话能接着用的 token。过期与否不看：
++// /app 一直跳登录时，过了 TTL 的旧 token 仍然可以交回。
++func xsrfTokenUsable(cookie string, authuser int) bool {
++	xsrfMu.Lock()
++	defer xsrfMu.Unlock()
++	e, ok := xsrfCache[xsrfKey(cookie, authuser)]
++	return ok && e.token != "" && !e.rejected
  }
  
 -// getUploadTokens 取上传要用的 Push-ID / X-Client-Pctx，不要求页面里有 SNlM0e。
@@ -4858,7 +5115,7 @@ index e898920..c3f3781 100644
  func getUploadTokens(cookie string, authuser int, proxyURL string) (pushID, pctx string, err error) {
  	key := xsrfKey(cookie, authuser)
  
-@@ -164,7 +196,6 @@ func getUploadTokens(cookie string, authuser int, proxyURL string) (pushID, pctx
+@@ -164,7 +287,6 @@ func getUploadTokens(cookie string, authuser int, proxyURL string) (pushID, pctx
  	if e.pushID == "" {
  		return "", "", fmt.Errorf("no Push-ID in page (cannot upload files)")
  	}
@@ -4867,7 +5124,7 @@ index e898920..c3f3781 100644
  		xsrfMu.Lock()
  		xsrfCache[key] = e
 diff --git a/internal/app/xsrf_refresh_test.go b/internal/app/xsrf_refresh_test.go
-index 5bf65f1..81eaf9b 100644
+index 5bf65f1..cdbf507 100644
 --- a/internal/app/xsrf_refresh_test.go
 +++ b/internal/app/xsrf_refresh_test.go
 @@ -7,8 +7,10 @@ import (
@@ -4922,7 +5179,7 @@ index 5bf65f1..81eaf9b 100644
  	for i := 0; i < 5; i++ {
  		if tok, _ := getXSRF(ck, 0, ""); tok != "old" {
  			t.Fatalf("刷新进行中应返回旧 token，得到 %q", tok)
-@@ -64,17 +71,41 @@ func TestGetXSRFRefreshAhead(t *testing.T) {
+@@ -64,17 +71,130 @@ func TestGetXSRFRefreshAhead(t *testing.T) {
  		t.Fatalf("刷新成功后应换成新 token: %+v", e)
  	}
  
@@ -4972,5 +5229,94 @@ index 5bf65f1..81eaf9b 100644
 +	}
 +	if _, err := getXSRF(ck, 0, ""); err == nil || calls.Load() != 5 {
 +		t.Fatalf("缓存作废后应同步重抓并报错: calls=%d", calls.Load())
++	}
++}
++
++// 过了 TTL 的 token 在 /app 跳登录时仍交给对话，并且下一次请求不再同步重抓。
++// token 被 400 拒绝之后再遇到同一次跳转，就不再交回，调用方可以计入停用。
++func TestGetXSRFKeepsTokenAcrossLoginRedirect(t *testing.T) {
++	old := fetchAppTokensFn
++	t.Cleanup(func() { fetchAppTokensFn = old })
++	const ck = "SAPISID=redirect-keep; __Secure-1PSID=psid; OSID=os"
++	key := xsrfKey(ck, 0)
++	t.Cleanup(func() { invalidateXSRF(ck) })
++	redirect := appPageError(302, "https://accounts.google.com/ServiceLogin?passive=1", ck)
++	var calls atomic.Int32
++	fetchAppTokensFn = func(string, int, string) (xsrfEntry, error) {
++		calls.Add(1)
++		return xsrfEntry{}, redirect
++	}
++	xsrfMu.Lock()
++	xsrfCache[key] = xsrfEntry{token: "aged", fetched: time.Now().Add(-xsrfTTL - time.Minute)}
++	xsrfMu.Unlock()
++
++	tok, err := getXSRF(ck, 0, "")
++	if tok != "aged" || err != nil || calls.Load() != 1 {
++		t.Fatalf("过期 token 遇上登录页跳转应交回旧 token: tok=%q err=%v calls=%d", tok, err, calls.Load())
++	}
++	tok, err = getXSRF(ck, 0, "")
++	if tok != "aged" || err != nil || calls.Load() != 1 {
++		t.Fatalf("交回之后不应每个请求都再抓: tok=%q err=%v calls=%d", tok, err, calls.Load())
++	}
++
++	xsrfMu.Lock()
++	e := xsrfCache[key]
++	e.rejected = true
++	e.fetched = time.Now().Add(-time.Minute)
++	xsrfCache[key] = e
++	xsrfMu.Unlock()
++	if _, err = getXSRF(ck, 0, ""); err == nil || !xsrfErrBlamesCookie(err) || calls.Load() != 2 {
++		t.Fatalf("被拒绝的 token 再跳登录应报错并计入: err=%v calls=%d", err, calls.Load())
++	}
++}
++
++// 400 之后先重抓。跳登录时这一次仍交回旧 token；硬失效才丢掉。
++// 交回的 token 标成 rejected，下一次跳登录不再交回。
++func TestRecoverXSRFKeepsRejectedTokenForOneTry(t *testing.T) {
++	old := fetchAppTokensFn
++	t.Cleanup(func() { fetchAppTokensFn = old })
++	const ck = "SAPISID=recover; __Secure-1PSID=psid; OSID=os"
++	key := xsrfKey(ck, 0)
++	t.Cleanup(func() { invalidateXSRF(ck) })
++	xsrfMu.Lock()
++	xsrfCache[key] = xsrfEntry{token: "prev", fetched: time.Now()}
++	xsrfMu.Unlock()
++
++	fetchAppTokensFn = func(string, int, string) (xsrfEntry, error) {
++		return xsrfEntry{}, appPageError(302, "https://accounts.google.com/ServiceLogin", ck)
++	}
++	tok, err := recoverXSRF(ck, 0, "")
++	if tok != "prev" || err != nil {
++		t.Fatalf("跳登录时应交回旧 token: tok=%q err=%v", tok, err)
++	}
++	xsrfMu.Lock()
++	e, ok := xsrfCache[key]
++	xsrfMu.Unlock()
++	if !ok || !e.rejected || e.token != "prev" {
++		t.Fatalf("交回应标记 rejected 并留着缓存: ok=%v %+v", ok, e)
++	}
++	if _, err = getXSRF(ck, 0, ""); err == nil || !loginRedirectErr(err) {
++		t.Fatalf("下一次跳登录不应再交回被拒绝的 token: err=%v", err)
++	}
++
++	acceptXSRF(ck, 0)
++	xsrfMu.Lock()
++	e = xsrfCache[key]
++	xsrfMu.Unlock()
++	if e.rejected {
++		t.Fatal("对话成功后应清掉 rejected")
++	}
++
++	fetchAppTokensFn = func(string, int, string) (xsrfEntry, error) {
++		return xsrfEntry{}, errMissingXSRFToken
++	}
++	if _, err = recoverXSRF(ck, 0, ""); err == nil || !hardCookieDeath(err) {
++		t.Fatalf("没有 SNlM0e 应丢掉缓存: err=%v", err)
++	}
++	xsrfMu.Lock()
++	_, ok = xsrfCache[key]
++	xsrfMu.Unlock()
++	if ok {
++		t.Fatal("硬失效后缓存仍在")
  	}
  }
