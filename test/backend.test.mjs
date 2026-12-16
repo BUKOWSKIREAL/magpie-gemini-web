@@ -130,7 +130,12 @@ describe('3. Invalid options validation', () => {
     assert.equal(s.allowImages, true);
     assert.equal(settings({ allowImages: false }).allowImages, false);
     assert.equal(s.contextLimit, 1000000);
-    assert.equal(s.outputLimit, 8192);
+    assert.equal(s.outputLimit, 65536);
+    assert.equal(settings({ outputLimit: 16384 }).outputLimit, 16384);
+    assert.equal(settings({ outputLimit: 65536 }).outputLimit, 65536);
+    // A context-only option below the new default still loads; the advertisement clamps.
+    assert.equal(settings({ contextLimit: 32768 }).outputLimit, 32768);
+    assert.equal(settings({ contextLimit: 32768, outputLimit: 8192 }).outputLimit, 8192);
     assert.equal(s.requestTimeoutMs, 570000);
     assert.equal(s.modelTimeoutMs, 10000);
     assert.equal(s.stripCitations, true);
@@ -463,6 +468,19 @@ describe('9. Conservative tool+image caps toggled & OpenCode Model shape', () =>
     assert.deepEqual(m.capabilities.input, { text: true, image: true });
     assert.deepEqual(m.capabilities.output, { text: true });
     assert.equal(m.capabilities.reasoning, true);
+  });
+
+  it('advertises outputLimit as model metadata, including a user override', async () => {
+    const c = { key: 'test_key', baseURL: `http://127.0.0.1:${serverPort}/v1` };
+    const defaults = await listModels(c, settings());
+    assert.equal(defaults['gemini-2.5-flash'].limit.context, 1000000);
+    assert.equal(defaults['gemini-2.5-flash'].limit.output, 65536);
+    const overridden = await listModels(c, settings({ outputLimit: 16384 }));
+    assert.equal(overridden['gemini-2.5-flash'].limit.output, 16384);
+    assert.equal(overridden['gemini-2.5-flash'].limit.context, 1000000);
+    const clamped = await listModels(c, settings({ contextLimit: 32768 }));
+    assert.equal(clamped['gemini-2.5-flash'].limit.output, 32768);
+    assert.equal(clamped['gemini-2.5-flash'].limit.context, 32768);
   });
 });
 

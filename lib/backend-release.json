@@ -1,37 +1,37 @@
 {
-  "version": "4.34.1-magpie.2",
+  "version": "4.35.0-magpie.1",
   "repository": "BUKOWSKIREAL/magpie-gemini-web",
-  "tag": "backend-v4.34.1-magpie.2",
+  "tag": "backend-v4.35.0-magpie.1",
   "upstream": {
     "repository": "https://github.com/zexadev/gemini-web2api-go.git",
-    "commit": "579d5d666378bcf4bf2747de8889b91d8995b698"
+    "commit": "ab0ea786f8fa74d6342397c1497ee2f40160b6c2"
   },
   "goVersion": "1.27.1",
-  "patchSha256": "54ab7fc51cb1b9dc040d41310a12dd36b7e647d6e833a3dafa4a560d6a8d35a9",
+  "patchSha256": "d12ebdbd7bcaa1791f811cc45e8aaafbc7f0ec513db7f4ba201d4e84c0689bb8",
   "binaries": {
     "darwin-arm64": {
-      "asset": "gemini-web2api-go_v4.34.1-magpie.2_darwin_arm64",
-      "sha256": "db8144ece86e5f49bfa1297f80c809659b23c746fc9670a0d73d9d7d745697dd"
+      "asset": "gemini-web2api-go_v4.35.0-magpie.1_darwin_arm64",
+      "sha256": "bcea095d95cbe8cac92525ab1df5884c9877f8ffdb07737699a8a58261e4af80"
     },
     "darwin-x64": {
-      "asset": "gemini-web2api-go_v4.34.1-magpie.2_darwin_amd64",
-      "sha256": "7e32859b182184918b0eda718fff0dc736e60760b8e2a65910691081c0185699"
+      "asset": "gemini-web2api-go_v4.35.0-magpie.1_darwin_amd64",
+      "sha256": "1eb753587325d81636b519eb8d49dba67129f0a9dea9304a4eed1ac784b9a3ce"
     },
     "linux-x64": {
-      "asset": "gemini-web2api-go_v4.34.1-magpie.2_linux_amd64",
-      "sha256": "b0ab938943f87bce4f1532908e32715a87be940f0afee96af4e3b1e6c102f7dc"
+      "asset": "gemini-web2api-go_v4.35.0-magpie.1_linux_amd64",
+      "sha256": "77290f878f34994807ced88ee36b2e478f658ba6f4408a756bf148bf6efa711b"
     },
     "linux-arm64": {
-      "asset": "gemini-web2api-go_v4.34.1-magpie.2_linux_arm64",
-      "sha256": "d1aeff9954730cf66954a66f348c2d4f4a21f64e0ae88df1b93697446773d092"
+      "asset": "gemini-web2api-go_v4.35.0-magpie.1_linux_arm64",
+      "sha256": "f3bef2da1a1f10c1b145b31a86dd6016bbb3efc680cd01b0011a8d8e7b71e079"
     },
     "win32-x64": {
-      "asset": "gemini-web2api-go_v4.34.1-magpie.2_windows_amd64.exe",
-      "sha256": "49526de19ac476aef6176529d25e6cf5fda46e42d822a84f1b6e064a69deb25b"
+      "asset": "gemini-web2api-go_v4.35.0-magpie.1_windows_amd64.exe",
+      "sha256": "4f2db8f3723a4485735b897801c4b559b9e8573031d9471cc30466ee9915be7a"
     },
     "win32-arm64": {
-      "asset": "gemini-web2api-go_v4.34.1-magpie.2_windows_arm64.exe",
-      "sha256": "d00613e6a589a6f98f20fd9b8a6732fec1f34380abaf3c0f85e9747e9f3f01d9"
+      "asset": "gemini-web2api-go_v4.35.0-magpie.1_windows_arm64.exe",
+      "sha256": "a28d768ccb9aadd2c3fedcefce6506ce42831e5d506a24845e44ecf90ac7312f"
     }
   }
 }
