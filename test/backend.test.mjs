@@ -740,6 +740,37 @@ describe('11-21. Forwarding, security stripping, tool/image validation, and stre
     assert.deepEqual(parsedGzip, { status: 'ok', compressed: true });
   });
 
+  it('passes a strict_model downgrade 429 through for Magpie to fail over on', async () => {
+    const baseURL = `http://127.0.0.1:${serverPort}/v1`;
+    const getAuth = async () => ({ type: 'api', key: 'key_123', metadata: { baseURL } });
+    const body = {
+      error: {
+        message: 'every cookie account was recently downgraded on 4 Neon (quota exhausted; strict_model is on), retry after 300s',
+        type: 'insufficient_quota',
+        code: 'model_downgraded'
+      }
+    };
+    serverHandler = (req, res) => {
+      res.writeHead(429, {
+        'Content-Type': 'application/json',
+        'Retry-After': '300'
+      });
+      res.end(JSON.stringify(body));
+    };
+    const res = await forward(`${baseURL}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'gemini-4-neon-thinking',
+        messages: [{ role: 'user', content: 'hello' }]
+      })
+    }, getAuth, settings({ baseURL }));
+    assert.equal(res.status, 429);
+    assert.equal(res.headers.get('retry-after'), '300');
+    assert.equal(res.headers.get('x-magpie-sign-in'), null);
+    assert.deepEqual(await res.json(), body);
+  });
+
   it('17. Tools disabled failure returns 400 without fetch vs opt-in pass', async () => {
     let fetched = false;
     serverHandler = (req, res) => {

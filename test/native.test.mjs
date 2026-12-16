@@ -100,6 +100,13 @@ describe('23. Native helper config/secrets creation reuse modes 600 without valu
         assert.equal(secretsStat.mode & 0o777, 0o600);
       }
 
+      const config = JSON.parse(fs.readFileSync(res.configPath, 'utf8'));
+      assert.equal(config.host, '127.0.0.1');
+      assert.equal(config.port, 8083);
+      assert.equal(config.temporary_chat, true);
+      assert.equal(config.strict_model, true);
+      assert.equal(Object.hasOwn(config, 'fallback_direct'), false);
+
       const secrets = JSON.parse(fs.readFileSync(res.secretsPath, 'utf8'));
       assert.ok(secrets.apiKey.startsWith('gw_'));
       assert.equal(secrets.apiKey.length, 67); // 'gw_' + 64 hex chars
@@ -255,6 +262,50 @@ describe('23. Native helper config/secrets creation reuse modes 600 without valu
       assert.match(allLogs, /Version: 4.21.0/);
     } finally {
       console.log = origLog;
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('strict_model on existing installer configs', () => {
+  async function install(dataDir, bytes) {
+    const expectedHash = crypto.createHash('sha256').update(bytes).digest('hex');
+    fs.mkdirSync(path.join(dataDir, 'bin'), { recursive: true });
+    fs.writeFileSync(binaryPath(dataDir), bytes);
+    await installBackend({
+      dataDir,
+      platform: process.platform,
+      arch: process.arch,
+      expectedHash,
+      fetchFn: async () => { throw new Error('no download'); }
+    });
+  }
+
+  it('adds strict_model to a config that never set it and keeps an explicit value', async () => {
+    const dataDir = makeTempDir();
+    const configPath = path.join(dataDir, 'config.json');
+    fs.writeFileSync(configPath, JSON.stringify({
+      host: '127.0.0.1', port: 8083, temporary_chat: false, custom: 'keep'
+    }));
+    try {
+      await install(dataDir, Buffer.from('binary'));
+      const adopted = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      assert.equal(adopted.strict_model, true);
+      assert.equal(adopted.temporary_chat, false);
+      assert.equal(adopted.custom, 'keep');
+      assert.equal(adopted.port, 8083);
+      assert.equal(Object.hasOwn(adopted, 'fallback_direct'), false);
+      if (process.platform !== 'win32') assert.equal(fs.statSync(configPath).mode & 0o777, 0o600);
+
+      adopted.strict_model = false;
+      fs.writeFileSync(configPath, JSON.stringify(adopted));
+      const keptBytes = fs.readFileSync(configPath);
+      await install(dataDir, Buffer.from('binary'));
+      assert.deepEqual(fs.readFileSync(configPath), keptBytes);
+      const kept = JSON.parse(keptBytes);
+      assert.equal(kept.strict_model, false);
+      assert.equal(kept.temporary_chat, false);
+    } finally {
       fs.rmSync(dataDir, { recursive: true, force: true });
     }
   });

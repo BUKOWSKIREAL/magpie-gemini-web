@@ -260,14 +260,25 @@ describe('26. ensureBackend', () => {
       platform: 'darwin',
       arch: 'arm64',
       fetchFn: async (url, init) => {
-        assert.equal(init.headers.Authorization, 'Bearer gw_test');
-        return Response.json({ data: [] });
+        const pathname = new URL(url).pathname;
+        if (pathname === '/v1/models') {
+          assert.equal(init.headers.Authorization, 'Bearer gw_test');
+          return Response.json({ data: [] });
+        }
+        if (pathname === '/admin/api/config') {
+          assert.equal(init.headers.Authorization, 'Bearer admin_test');
+          return Response.json({ config: { strict_model: true } });
+        }
+        throw new Error(`unexpected ${init?.method || 'GET'} ${pathname}`);
       },
       spawnFn: fakeSpawn(spawned)
     });
     assert.equal(setup.baseURL, 'http://127.0.0.1:8083/v1');
     assert.equal(setup.apiKey, 'gw_test');
     assert.equal(spawned.length, 0);
+    const config = JSON.parse(fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8'));
+    assert.equal(config.strict_model, true);
+    assert.equal(Object.hasOwn(config, 'fallback_direct'), false);
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
 
@@ -396,6 +407,224 @@ describe('26. ensureBackend', () => {
       assert.deepEqual(fs.readFileSync(path.join(dataDir, 'bin', 'gemini-web2api-go')), payload);
     } finally {
       await new Promise(resolve => proxyServer.close(resolve));
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  function openKv(dataDir, raw) {
+    const db = new DatabaseSync(path.join(dataDir, 'gemini.db'));
+    db.exec('CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)');
+    if (raw !== undefined) db.prepare('INSERT INTO kv (k, v) VALUES (?, ?)').run('runtime_config', raw);
+    db.close();
+  }
+
+  function readKv(dataDir) {
+    const db = new DatabaseSync(path.join(dataDir, 'gemini.db'), { readOnly: true });
+    try {
+      return db.prepare("SELECT v FROM kv WHERE k = 'runtime_config'").get()?.v ?? null;
+    } finally {
+      db.close();
+    }
+  }
+
+  // adminConfig is what a running backend reports before strict_model is switched on.
+  function runningFetch(puts, current = {
+    strict_model: false, fallback_direct: false, temporary_chat: true, retry_attempts: 3
+  }) {
+    return async (url, init) => {
+      const pathname = new URL(url).pathname;
+      const method = init?.method || 'GET';
+      if (pathname === '/v1/models') {
+        assert.equal(init.headers.Authorization, 'Bearer gw_test');
+        return Response.json({ data: [] });
+      }
+      if (pathname === '/admin/api/config' && method === 'GET') {
+        assert.equal(init.headers.Authorization, 'Bearer admin_test');
+        return Response.json({ config: current });
+      }
+      if (pathname === '/admin/api/config' && method === 'PUT') {
+        assert.equal(init.headers.Authorization, 'Bearer admin_test');
+        assert.equal(init.headers['Content-Type'], 'application/json');
+        const body = JSON.parse(init.body);
+        puts.push(body);
+        return Response.json({ ok: true, config: body });
+      }
+      throw new Error(`unexpected ${method} ${pathname}`);
+    };
+  }
+
+  it('turns strict_model on for a running backend that inherited the installer default', async () => {
+    const dataDir = makeDataDir();
+    openKv(dataDir);
+    const puts = [];
+    const opts = {
+      dataDir,
+      platform: 'darwin',
+      arch: 'arm64',
+      fetchFn: runningFetch(puts),
+      spawnFn: () => { throw new Error('must not restart'); }
+    };
+    try {
+      const setup = await ensureBackend(opts);
+      assert.equal(setup.apiKey, 'gw_test');
+      const config = JSON.parse(fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8'));
+      assert.equal(config.host, '127.0.0.1');
+      assert.equal(config.port, 8083);
+      assert.equal(config.strict_model, true);
+      assert.equal(Object.hasOwn(config, 'fallback_direct'), false);
+      assert.equal(puts.length, 1);
+      assert.equal(puts[0].strict_model, true);
+      assert.equal(puts[0].fallback_direct, false);
+      assert.equal(puts[0].temporary_chat, true);
+      assert.equal(puts[0].retry_attempts, 3);
+      assert.equal(readKv(dataDir), '{"strict_model":true}');
+
+      await ensureBackend(opts);
+      assert.equal(puts.length, 1);
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps other saved runtime keys when strict_model was not chosen', async () => {
+    const dataDir = makeDataDir();
+    openKv(dataDir, '{"retry_attempts":4}');
+    const puts = [];
+    try {
+      await ensureBackend({
+        dataDir,
+        platform: 'darwin',
+        arch: 'arm64',
+        fetchFn: runningFetch(puts),
+        spawnFn: () => { throw new Error('must not restart'); }
+      });
+      assert.equal(puts.length, 1);
+      assert.equal(puts[0].strict_model, true);
+      assert.equal(puts[0].retry_attempts, 3);
+      assert.equal(readKv(dataDir), '{"retry_attempts":4,"strict_model":true}');
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not override a strict_model boolean saved by the admin panel', async () => {
+    const dataDir = makeDataDir();
+    const saved = '{"strict_model":false,"temporary_chat":false}';
+    openKv(dataDir, saved);
+    const puts = [];
+    const calls = [];
+    try {
+      await ensureBackend({
+        dataDir,
+        platform: 'darwin',
+        arch: 'arm64',
+        fetchFn: async (url, init) => {
+          calls.push(new URL(url).pathname);
+          return runningFetch(puts)(url, init);
+        },
+        spawnFn: () => { throw new Error('must not restart'); }
+      });
+      assert.deepEqual(calls, ['/v1/models']);
+      assert.equal(puts.length, 0);
+      assert.equal(readKv(dataDir), saved);
+      const config = JSON.parse(fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8'));
+      assert.equal(config.strict_model, true);
+      assert.equal(config.port, 8083);
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not change a config.json that already chooses strict_model', async () => {
+    const dataDir = makeDataDir();
+    const configPath = path.join(dataDir, 'config.json');
+    const written = JSON.stringify({ host: '127.0.0.1', port: 8083, strict_model: false, temporary_chat: false });
+    fs.writeFileSync(configPath, written);
+    openKv(dataDir);
+    const puts = [];
+    try {
+      await ensureBackend({
+        dataDir,
+        platform: 'darwin',
+        arch: 'arm64',
+        fetchFn: runningFetch(puts),
+        spawnFn: () => { throw new Error('must not restart'); }
+      });
+      assert.equal(puts.length, 0);
+      assert.equal(fs.readFileSync(configPath, 'utf8'), written);
+      assert.equal(readKv(dataDir), null);
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not create gemini.db and does not rewrite a non-database file', async () => {
+    const missing = makeDataDir();
+    const puts = [];
+    try {
+      await ensureBackend({
+        dataDir: missing,
+        platform: 'darwin',
+        arch: 'arm64',
+        fetchFn: runningFetch(puts),
+        spawnFn: () => { throw new Error('must not restart'); }
+      });
+      assert.equal(puts.length, 1);
+      assert.equal(fs.existsSync(path.join(missing, 'gemini.db')), false);
+    } finally {
+      fs.rmSync(missing, { recursive: true, force: true });
+    }
+
+    const dataDir = makeDataDir();
+    const dbPath = path.join(dataDir, 'gemini.db');
+    fs.writeFileSync(dbPath, 'existing account database');
+    const before = fs.readFileSync(dbPath);
+    const admin = [];
+    try {
+      await ensureBackend({
+        dataDir,
+        platform: 'darwin',
+        arch: 'arm64',
+        fetchFn: async (url, init) => {
+          const pathname = new URL(url).pathname;
+          if (pathname === '/admin/api/config') admin.push(pathname);
+          if (pathname !== '/v1/models') throw new Error(`unexpected ${pathname}`);
+          return Response.json({ data: [] });
+        },
+        spawnFn: () => { throw new Error('must not restart'); }
+      });
+      assert.deepEqual(admin, []);
+      assert.deepEqual(fs.readFileSync(dbPath), before);
+      assert.equal(JSON.parse(fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8')).strict_model, true);
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('still returns the running backend when the admin config call fails', async () => {
+    const dataDir = makeDataDir();
+    const errors = [];
+    const orig = console.error;
+    console.error = (...args) => errors.push(args.join(' '));
+    try {
+      const setup = await ensureBackend({
+        dataDir,
+        platform: 'darwin',
+        arch: 'arm64',
+        fetchFn: async (url, init) => {
+          const pathname = new URL(url).pathname;
+          if (pathname === '/v1/models') return Response.json({ data: [] });
+          assert.equal(init.headers.Authorization, 'Bearer admin_test');
+          return new Response('no', { status: 500 });
+        },
+        spawnFn: () => { throw new Error('must not restart'); }
+      });
+      assert.equal(setup.baseURL, 'http://127.0.0.1:8083/v1');
+      assert.match(errors.join('\n'), /could not turn on strict_model: HTTP 500/);
+      assert.equal(errors.join('\n').includes('admin_test'), false);
+      assert.equal(JSON.parse(fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8')).strict_model, true);
+    } finally {
+      console.error = orig;
       fs.rmSync(dataDir, { recursive: true, force: true });
     }
   });
