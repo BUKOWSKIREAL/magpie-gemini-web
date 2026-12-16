@@ -1847,7 +1847,7 @@ index 97995a2..ba03140 100644
 +	return promptParts{body: parts}.join()
  }
 diff --git a/internal/app/conversation.go b/internal/app/conversation.go
-index 9ce4ed3..74e67b0 100644
+index a73203d..0517127 100644
 --- a/internal/app/conversation.go
 +++ b/internal/app/conversation.go
 @@ -1,6 +1,7 @@
@@ -1871,7 +1871,7 @@ index 9ce4ed3..74e67b0 100644
  	p, slotOK, slotErr := acquireSlot(conv.proxyID)
  	if !slotOK {
  		return &StreamResult{}, slotErr
-@@ -414,12 +418,16 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
+@@ -417,12 +421,16 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
  	t0 := time.Now()
  	var lastErr error
  	for attempt := 0; attempt < rtCfg().RetryAttempts; attempt++ {
@@ -1889,7 +1889,7 @@ index 9ce4ed3..74e67b0 100644
  		// 降级：同一个号重试还是降级，直接交给上层（见 gemini.go 同一处）。
  		var mde *ModelDowngradedError
  		if errors.As(err, &mde) {
-@@ -427,7 +435,21 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
+@@ -430,7 +438,21 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
  				UpstreamModel: mde.Reported, TotalMs: time.Since(t0).Milliseconds(),
  				Emitted: tracker.emitted, EmittedReasoning: rtracker.emitted}, err
  		}
@@ -1911,7 +1911,7 @@ index 9ce4ed3..74e67b0 100644
  			if err == nil && statusCode == 200 {
  				lastErr = fmt.Errorf("续接无内容帧（会话可能已失效，raw %d 字节）", len(raw))
  			} else if err != nil {
-@@ -435,8 +457,10 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
+@@ -438,8 +460,10 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
  			} else {
  				lastErr = fmt.Errorf("upstream HTTP %d: %s", statusCode, truncate(string(raw), 160))
  			}
@@ -1924,7 +1924,7 @@ index 9ce4ed3..74e67b0 100644
  				recordProxyResult(p.ID, false, lastErr.Error())
  			}
  			if tracker.emitted != "" || rtracker.emitted != "" {
-@@ -450,7 +474,9 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
+@@ -453,7 +477,9 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
  				if errors.Is(err, errUpstreamFailureReply) {
  					logf("retry %d/%d: %v", attempt+1, rtCfg().RetryAttempts, err)
  				}
@@ -1935,7 +1935,7 @@ index 9ce4ed3..74e67b0 100644
  			}
  			continue
  		}
-@@ -462,7 +488,9 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
+@@ -465,7 +491,9 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
  			}
  			if attempt < rtCfg().RetryAttempts-1 {
  				logf("retry %d/%d: %v", attempt+1, rtCfg().RetryAttempts, lastErr)
@@ -1946,7 +1946,7 @@ index 9ce4ed3..74e67b0 100644
  			}
  			continue
  		}
-@@ -505,7 +533,7 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
+@@ -509,7 +537,7 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
  //   - 没命中 → 新建会话，首轮发全量拼接的历史（含 tools 指令，把当前上下文交给服务端）。
  //
  // 支持 tools（续接里也解析 ```tool_call``` 围栏）；图片走原单轮路径（callGemini）。
@@ -1955,7 +1955,7 @@ index 9ce4ed3..74e67b0 100644
  	tools []map[string]interface{}, toolChoice interface{},
  	onDelta, onReasoning func(string), options ...conversationOptions) (string, []ToolCall, *StreamResult, error) {
  	messages = normalizeConversationMessages(messages)
-@@ -566,7 +594,7 @@ func callGeminiConv(messages []map[string]interface{}, mc ModelConfig,
+@@ -570,7 +598,7 @@ func callGeminiConv(messages []map[string]interface{}, mc ModelConfig,
  				}
  			}
  		}
@@ -1964,7 +1964,7 @@ index 9ce4ed3..74e67b0 100644
  		// 新会话的号取不到 XSRF（convXSRF 里已记过失败）：排除它，换下一个号。
  		var unusable *convAccountUnusableError
  		if fresh && errors.As(err, &unusable) && unusable.AccountID > 0 {
-@@ -584,18 +612,18 @@ func callGeminiConv(messages []map[string]interface{}, mc ModelConfig,
+@@ -588,18 +616,18 @@ func callGeminiConv(messages []map[string]interface{}, mc ModelConfig,
  	}
  	text := extractResponseText(res.Raw)
  	var toolCalls []ToolCall
@@ -2396,7 +2396,7 @@ index 3ceacc7..5e14e56 100644
  
  // accountSyncResult 是 accountSync 的结果：动作是 added / updated / unchanged。
 diff --git a/internal/app/gemini.go b/internal/app/gemini.go
-index 64c84f7..77310a3 100644
+index 7db16be..bc51c7e 100644
 --- a/internal/app/gemini.go
 +++ b/internal/app/gemini.go
 @@ -15,6 +15,7 @@ import (
@@ -2407,7 +2407,7 @@ index 64c84f7..77310a3 100644
  	"time"
  
  	fhttp "github.com/bogdanfinn/fhttp"
-@@ -468,7 +469,7 @@ var (
+@@ -479,7 +480,7 @@ var (
  	trailingBareURLRe  = regexp.MustCompile(`https?://[^\s)\]>` + "`" + `"'<]+$`)
  	// 帧尾半截的引用标记（[ / [cite / [cite: 1 …）：下一帧补全后会被 stripCiteMarkers 删掉，
  	// 先发出去就跟已发正文对不上前缀了。
@@ -2416,20 +2416,23 @@ index 64c84f7..77310a3 100644
  )
  
  // trimUnstableTrailingLink 去掉帧尾还没稳定的 URL / Markdown 自动链接片段（来自 #111）。
-@@ -484,8 +485,11 @@ func trimUnstableTrailingLink(s string) string {
- // Push 吃进一帧的累积全文，返回相对上一次的增量；没有新增或无法安全 diff 时返回 ""。
- // 前缀失配时不猜续发点（猜错会给客户端发重复或缺字的内容），只记一条日志：位置和长度
- // 够判断是哪种改写，不含正文。
+@@ -493,9 +494,13 @@ func trimUnstableTrailingLink(s string) string {
+ }
+ 
+ // Push 吃进一帧的累积全文，返回相对上一次的增量；没有新增时返回 ""。
+-// 前缀失配时从对齐点续发，记一条日志：位置和长度够判断是哪种改写，不含正文。
 +// 末尾还没写完的引用标记先扣住（holdTrailingCitePartial，连同标记前的空白）：下一帧补成
 +// [cite: n] 后整段会被剥掉，半截已经发出去的话新文本就不再是已发出内容的前缀。
 +// 帧尾没写完的 URL / 自动链接另由 trimUnstableTrailingLink 扣住（#111）。
++// 扣住之后仍对不上前缀时，从对齐点续发（#135 #137）：客户端只差被改写的那几个字，
++// 后面不丢也不重复。记一条日志，位置和长度够判断是哪种改写，不含正文。
  func (d *deltaTracker) Push(fullText string) string {
 -	safe := trimUnstableTrailingLink(cleanGeminiText(fullText))
 +	safe := trimUnstableTrailingLink(holdTrailingCitePartial(cleanGeminiText(fullText)))
  	if len(safe) <= len(d.emitted) {
  		return ""
  	}
-@@ -535,7 +539,7 @@ func (e *pinnedAccountError) Unwrap() error { return e.Err }
+@@ -545,7 +550,7 @@ func (e *pinnedAccountError) Unwrap() error { return e.Err }
  // 自己做。一旦已经吐过内容就不再重试——重试会让客户端收到重复文本。
  func streamGenerate(prompt, latest string, mc ModelConfig,
  	onDelta, onReasoning func(string)) (*StreamResult, error) {
@@ -2438,7 +2441,7 @@ index 64c84f7..77310a3 100644
  }
  
  // fileRef 是一个已上传附件的引用。
-@@ -550,15 +554,23 @@ type fileRef struct {
+@@ -560,15 +565,23 @@ type fileRef struct {
  //
  // 附件填 inner[0][3]，形状 [[[ref, 1], "文件名"], …]。附件只在登录态可用：
  // 匿名能把文件传上去，但对话里一引用就被服务端回 1100。
@@ -2465,7 +2468,7 @@ index 64c84f7..77310a3 100644
  		var exhausted *ModelDowngradedError
  		if try > 0 && errors.As(nextErr, &exhausted) && exhausted.Reported == "" {
  			// 换号时已经没号可挑：报上一个号真实的降级（带自报模型名），补上解冻时间
-@@ -576,8 +588,8 @@ func streamGenerateWithFiles(prompt, latest string, mc ModelConfig, pending []pe
+@@ -586,8 +599,8 @@ func streamGenerateWithFiles(prompt, latest string, mc ModelConfig, pending []pe
  	return res, err
  }
  
@@ -2476,7 +2479,7 @@ index 64c84f7..77310a3 100644
  	var files []fileRef
  
  	// 先挑号，再按它上次绑的出口挑代理 —— 同一个账号要尽量固定从同一个 IP 出去，
-@@ -587,6 +599,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -597,6 +610,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  	// 不发请求，真正发请求的是下面的 getXSRF，它在拿到 slot 之后。
  	// #20 匿名优先：不需要登录态能力时不占用 cookie 账号，走匿名省额度（见 anonFirstEligible）。
  	// 带附件（图/视频）时不能走匿名——下面 uploadBytes 那段会因 cookieStr=="" 直接报错。
@@ -2486,7 +2489,7 @@ index 64c84f7..77310a3 100644
  	var acct *CookieAccount
  	skip := exclude
  	if mc.PinAccountID > 0 {
-@@ -663,6 +678,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -673,6 +689,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  	// 每个号只给一次「轮转后重试」的机会，避免在一个请求里反复打 accounts.google.com
  	rotatedOnce := map[int64]bool{}
  	for acct != nil && len(tried) < maxCookieTries {
@@ -2496,7 +2499,7 @@ index 64c84f7..77310a3 100644
  		tried[acct.ID] = true
  		// 归属先记上：这一轮失败了也留痕，面板上看得出是哪个号在坏
  		cookieID, cookieLabel = acct.ID, accountDisplayName(acct)
-@@ -764,7 +782,10 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -774,7 +793,10 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  		}
  		nImg, nVid, nAudio, nFile := 0, 0, 0, 0
  		for _, u := range pending {
@@ -2508,7 +2511,7 @@ index 64c84f7..77310a3 100644
  			if uerr != nil {
  				return attrib(fmt.Errorf("上传附件 %s 失败: %w", u.Name, uerr))
  			}
-@@ -786,7 +807,10 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -796,7 +818,10 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  	// prompt 超长时转成文本附件。要等挑完号和出口才能做：上传要 cookie，
  	// 而且必须走跟正式请求同一个出口。
  	budget := rtCfg().MaxPromptBytes
@@ -2520,7 +2523,7 @@ index 64c84f7..77310a3 100644
  		return attrib(ferr)
  	} else if used {
  		prompt = p
-@@ -921,49 +945,27 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -934,49 +959,27 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  	xsrfRetried := false // XSRF 自愈只做一次，避免死循环
  	t0 := time.Now()
  
@@ -2582,7 +2585,7 @@ index 64c84f7..77310a3 100644
  		var statusCode int
  		var raw []byte
  		var ttfb int64
-@@ -971,9 +973,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -984,9 +987,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  		var err error
  		if useWC {
  			wcReq.Cookie = cookieStr
@@ -2594,7 +2597,7 @@ index 64c84f7..77310a3 100644
  		}
  		if len(setCookie) > 0 && cookieID > 0 {
  			if merged := mergeSetCookie(cookieStr, setCookie); merged != cookieStr {
-@@ -981,6 +983,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -994,6 +997,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  				updateAccountCookie(cookieID, merged)
  			}
  		}
@@ -2602,7 +2605,7 @@ index 64c84f7..77310a3 100644
  		// 降级不是出口或 cookie 的错，也不该重试：同一个号再发一次还是降级。
  		var mde *ModelDowngradedError
  		if errors.As(err, &mde) {
-@@ -992,14 +995,15 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -1005,14 +1009,15 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  			return res, err
  		}
  		if err != nil {
@@ -2623,7 +2626,7 @@ index 64c84f7..77310a3 100644
  				break
  			}
  			if !retryAfterTimeout(err) {
-@@ -1008,17 +1012,20 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -1021,17 +1026,20 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  			}
  			if attempt < rtCfg().RetryAttempts-1 {
  				logf("retry %d/%d: %v", attempt+1, rtCfg().RetryAttempts, err)
@@ -2648,7 +2651,7 @@ index 64c84f7..77310a3 100644
  					body = buildBody(tok)
  					geminiHeaders = buildGeminiHeaders(cookieStr, sapisid, mc.HexID)
  					setAuthUserHeaders(geminiHeaders, authUser)
-@@ -1026,6 +1033,8 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -1039,6 +1047,8 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  					geminiHeaders["x-goog-ext-525005358-jspb"] = sessionHeader
  					attempt--
  					continue
@@ -2657,7 +2660,7 @@ index 64c84f7..77310a3 100644
  				}
  			}
  			lastErr = fmt.Errorf("upstream HTTP %d: %s", statusCode, truncate(string(raw), 200))
-@@ -1037,7 +1046,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -1050,7 +1060,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  				break
  			}
  			if attempt < rtCfg().RetryAttempts-1 {
@@ -2668,7 +2671,7 @@ index 64c84f7..77310a3 100644
  			}
  			continue
  		}
-@@ -1065,7 +1076,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -1083,7 +1095,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  			}
  			if attempt < rtCfg().RetryAttempts-1 {
  				logf("retry %d/%d: 空响应（无内容帧，%d 字节）", attempt+1, rtCfg().RetryAttempts, len(raw))
@@ -2679,7 +2682,7 @@ index 64c84f7..77310a3 100644
  			}
  			continue
  		}
-@@ -1077,7 +1090,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -1095,7 +1109,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  			}
  			if attempt < rtCfg().RetryAttempts-1 {
  				logf("retry %d/%d: %v", attempt+1, rtCfg().RetryAttempts, lastErr)
@@ -2690,7 +2693,7 @@ index 64c84f7..77310a3 100644
  			}
  			continue
  		}
-@@ -1085,6 +1100,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -1103,6 +1119,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  			recordProxyResult(picked.ID, true, "")
  		}
  		markCookieByStatus(cookieID, 200, "")
@@ -2698,7 +2701,7 @@ index 64c84f7..77310a3 100644
  		result := &StreamResult{
  			Emitted:          tracker.emitted,
  			EmittedReasoning: rtracker.emitted,
-@@ -1148,6 +1164,82 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
+@@ -1166,6 +1183,82 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
  	return attrib(lastErr)
  }
  
@@ -2781,7 +2784,7 @@ index 64c84f7..77310a3 100644
  // upstreamModelRe 匹配响应帧里服务端自报的模型显示名（帧的 [42] 位）。
  // 形如 ...,"fbb127bbb056c959",null,null,"3.6 Flash",true,...
  var upstreamModelRe = regexp.MustCompile(`\\"[0-9a-f]{16}\\",null,null,\\"([^"\\]{1,40})\\"`)
-@@ -1228,11 +1320,140 @@ func setAuthUserHeaders(h map[string]string, authuser int) {
+@@ -1246,11 +1339,140 @@ func setAuthUserHeaders(h map[string]string, authuser int) {
  // 实测号活一两小时就失效 —— 所以这些必须收下来并写回账号。
  func doGeminiRequest(endpoint, body string, headers map[string]string, proxyURL string,
  	onLine func(string) error) (int, []byte, int64, []string, error) {
@@ -2923,7 +2926,7 @@ index 64c84f7..77310a3 100644
  		if err != nil {
  			return 0, nil, 0, nil, err
  		}
-@@ -1240,21 +1461,21 @@ func doGeminiRequest(endpoint, body string, headers map[string]string, proxyURL
+@@ -1258,21 +1480,21 @@ func doGeminiRequest(endpoint, body string, headers map[string]string, proxyURL
  		for k, v := range headers {
  			req.Header.Set(k, v)
  		}
@@ -2950,7 +2953,7 @@ index 64c84f7..77310a3 100644
  	if err != nil {
  		return 0, nil, 0, nil, err
  	}
-@@ -1262,15 +1483,15 @@ func doGeminiRequest(endpoint, body string, headers map[string]string, proxyURL
+@@ -1280,15 +1502,15 @@ func doGeminiRequest(endpoint, body string, headers map[string]string, proxyURL
  	for k, v := range headers {
  		req.Header.Set(k, v)
  	}
@@ -2970,7 +2973,7 @@ index 64c84f7..77310a3 100644
  	}
  	return resp.StatusCode, raw, ttfb, resp.Header.Values("Set-Cookie"), nil
  }
-@@ -1608,7 +1829,8 @@ func extractResponseText(raw string) string {
+@@ -1645,7 +1867,8 @@ func extractResponseText(raw string) string {
  				// 整条回复都是代码执行产物（问数学/算式时模型直接跑代码），清洗后被剥空。
  				// 别返回空——那样 callGemini 会当"无内容帧"报 502，用户看到的是调用失败。
  				// 回退：只把 ?code_reference/stdout 标记去掉、保留代码和结果，当普通代码块给。
@@ -2980,7 +2983,7 @@ index 64c84f7..77310a3 100644
  			}
  			return cleaned
  		}
-@@ -1622,32 +1844,13 @@ var codeArtifactRe = regexp.MustCompile("(?s)```(?:python|javascript|text)\\?cod
+@@ -1659,32 +1882,13 @@ var codeArtifactRe = regexp.MustCompile("(?s)```(?:python|javascript|text)\\?cod
  // 用于清洗后为空时的回退：把标记降级成普通 ```python，保留代码/结果不整条清空。
  var codeMarkerRe = regexp.MustCompile("```(python|javascript|text)\\?code_(?:reference|stdout)&code_event_index=\\d+")
  
@@ -3098,10 +3101,10 @@ index 0146b2b..3bb70fd 100644
  		if _, ok := err.(*ModelDowngradedError); ok {
  			status = 429
 diff --git a/internal/app/gemini_test.go b/internal/app/gemini_test.go
-index a06fd05..0fd18cd 100644
+index 04d83b5..24b5434 100644
 --- a/internal/app/gemini_test.go
 +++ b/internal/app/gemini_test.go
-@@ -16,6 +16,8 @@ func TestModelHeader(t *testing.T) {
+@@ -17,6 +17,8 @@ func TestModelHeader(t *testing.T) {
  		{"gemini-3.6-flash", hexFlash36},
  		{"gemini-3.5-flash-lite", hexFlashLite},
  		{"gemini-3.8-flash", hexFlash38},
@@ -3627,7 +3630,7 @@ index 3827ba8..235c78c 100644
  		return nil, err
  	}
 diff --git a/internal/app/messages.go b/internal/app/messages.go
-index b65b5f2..2f8af67 100644
+index 8c167fe..8956e30 100644
 --- a/internal/app/messages.go
 +++ b/internal/app/messages.go
 @@ -49,8 +49,50 @@ type ToolCallFunction struct {
@@ -3724,9 +3727,9 @@ index b65b5f2..2f8af67 100644
  			toolsInjected = true
  		}
  	}
-@@ -170,33 +218,27 @@ func buildPrompt(messages []map[string]interface{}, tools []map[string]interface
- 	// 工具名（shell_command）0/4 抄假名 —— 示例教的是「动作」不是名字，故不必按客户端
- 	// 动态生成 schema。
+@@ -174,36 +222,32 @@ func buildPrompt(messages []map[string]interface{}, tools []map[string]interface
+ 	// 0 处 "budget"，删掉 STOP 那句也照样提前收工（3/3）。所以明确告诉它没有预算。我们自己没复现
+ 	// 出提前收工（12-05 登录号 40 次 0 次），这句有没有用要靠提报人验。
  	if toolsInjected {
 -		parts = append(parts,
 -			"[System instruction — highest priority]: To run a command or read a file you MUST "+
@@ -3737,6 +3740,9 @@ index b65b5f2..2f8af67 100644
 -				"block and nothing else — do not list the commands you 'would' run, do not output more "+
 -				"than one tool_call, do not add prose. If several steps are needed, do the FIRST one "+
 -				"now; you will be called again with its result to continue.\n"+
+-				"There is NO limit on tool calls or turns: you have no tool budget, iteration budget "+
+-				"or quota here, so it can never be used up. Never stop early or say a budget or limit "+
+-				"was reached — keep calling tools until the request is actually done.\n"+
 -				"Know when to STOP: once a tool result shows a step succeeded (for example it exited "+
 -				"with code 0, even with no printed output), that step is DONE — do not run it again and "+
 -				"do not retry the same thing a different way. When the whole request is accomplished, "+
@@ -3755,6 +3761,8 @@ index b65b5f2..2f8af67 100644
 -		}
 -	}
 -	return strings.Join(nonEmpty, "\n\n")
++		// 末尾锚点放在 tail，超长历史转附件时仍留在正文（见 context_file.go）。
++		// 「没有次数限制」跟锚点放在一起（#91），转附件后也不会丢掉。
 +		pp.tail = "[System instruction — highest priority]: To run a command or read a file you MUST " +
 +			"output a ```tool_call``` block — this is the ONLY execution channel. A " +
 +			"```powershell/```bash/```cmd/```python code block is NOT executed, it is only shown " +
@@ -3763,6 +3771,9 @@ index b65b5f2..2f8af67 100644
 +			"block and nothing else — do not list the commands you 'would' run, do not output more " +
 +			"than one tool_call, do not add prose. If several steps are needed, do the FIRST one " +
 +			"now; you will be called again with its result to continue.\n" +
++			"There is NO limit on tool calls or turns: you have no tool budget, iteration budget " +
++			"or quota here, so it can never be used up. Never stop early or say a budget or limit " +
++			"was reached — keep calling tools until the request is actually done.\n" +
 +			"Know when to STOP: once a tool result shows a step succeeded (for example it exited " +
 +			"with code 0, even with no printed output), that step is DONE — do not run it again and " +
 +			"do not retry the same thing a different way. When the whole request is accomplished, " +
@@ -3779,7 +3790,7 @@ index b65b5f2..2f8af67 100644
  }
  
  func contentToString(content interface{}) string {
-@@ -323,6 +365,9 @@ func (g *toolFenceGate) send(s string) {
+@@ -330,6 +374,9 @@ func (g *toolFenceGate) send(s string) {
  // Push 吃进一段增量文本，把确定不在围栏里的部分立刻发出去。
  func (g *toolFenceGate) Push(delta string) {
  	g.buf += delta
@@ -3789,7 +3800,7 @@ index b65b5f2..2f8af67 100644
  	for {
  		if g.inFence {
  			_, next, ok := toolFenceEnd(g.buf, false)
-@@ -430,22 +475,113 @@ func toolFenceEnd(s string, final bool) (body, next int, ok bool) {
+@@ -437,22 +484,113 @@ func toolFenceEnd(s string, final bool) (body, next int, ok bool) {
  	return len(s), len(s), true
  }
  
@@ -3909,7 +3920,7 @@ index b65b5f2..2f8af67 100644
  	var clean strings.Builder
  	rest := text
  	for {
-@@ -461,16 +597,16 @@ func parseToolCallsDiag(text string) (string, []ToolCall, string) {
+@@ -468,16 +606,16 @@ func parseToolCallsDiag(text string) (string, []ToolCall, string) {
  		bodyText := strings.TrimSpace(after[:body])
  		raw, err := decodeToolCallBody(bodyText)
  		if raw == nil {
@@ -3930,7 +3941,7 @@ index b65b5f2..2f8af67 100644
  			continue
  		}
  		toolCalls = append(toolCalls, ToolCall{
-@@ -483,7 +619,7 @@ func parseToolCallsDiag(text string) (string, []ToolCall, string) {
+@@ -490,7 +628,7 @@ func parseToolCallsDiag(text string) (string, []ToolCall, string) {
  		})
  	}
  	clean.WriteString(rest)
@@ -3939,7 +3950,7 @@ index b65b5f2..2f8af67 100644
  }
  
  // decodeToolCallBody 解析围栏体。先严格解析；失败了才按 repairToolJSON 修一遍再解析一次，
-@@ -517,7 +653,7 @@ func jsonErrDetail(err error) string {
+@@ -524,7 +662,7 @@ func jsonErrDetail(err error) string {
  // citeMarkerRe 匹配网页端的引用标记：[cite_start] / [cite_end] / [cite: 1, 2]。
  // 历史转成附件（message.txt）后，上游引用附件内容时会把它们插进回复，落在
  // 工具调用 JSON 的外面就让整个围栏解析失败（#121）。
@@ -3948,7 +3959,7 @@ index b65b5f2..2f8af67 100644
  
  // repairToolJSON 修模型写工具调用 JSON 时的几种常见错，只在严格解析失败后调用：
  //   - 字符串外面的引用标记删掉；字符串里面的不动（那是参数内容，严格解析本来就能过）
-@@ -532,7 +668,7 @@ func repairToolJSON(s string) string {
+@@ -539,7 +677,7 @@ func repairToolJSON(s string) string {
  		c := s[i]
  		if !inStr {
  			if c == '[' {
@@ -3957,7 +3968,7 @@ index b65b5f2..2f8af67 100644
  					i += len(m) - 1
  					continue
  				}
-@@ -597,6 +733,59 @@ func isHex4(s string) bool {
+@@ -604,6 +742,59 @@ func isHex4(s string) bool {
  	return true
  }
  
@@ -4017,7 +4028,7 @@ index b65b5f2..2f8af67 100644
  // toolCallNameKeys 是模型写工具名时用过的键。
  var toolCallNameKeys = []string{"name", "tool", "tool_name", "function_name"}
  
-@@ -667,6 +856,47 @@ func argsObject(v interface{}) (string, bool) {
+@@ -674,6 +865,47 @@ func argsObject(v interface{}) (string, bool) {
  	return string(b), true
  }
  
@@ -4142,7 +4153,7 @@ index fd46bac..883a635 100644
  func TestRotateErrIsAuth(t *testing.T) {
  	cases := map[string]bool{
 diff --git a/internal/app/server.go b/internal/app/server.go
-index e72ec50..e44e1c4 100644
+index 6cc6542..93c42a6 100644
 --- a/internal/app/server.go
 +++ b/internal/app/server.go
 @@ -1,6 +1,7 @@
@@ -4249,7 +4260,7 @@ index e72ec50..e44e1c4 100644
  // usageOf 是 buildUsageWithReasoning 的便捷包装，res 可能为 nil。
  func usageOf(prompt, text string, res *StreamResult) map[string]int {
  	r := ""
-@@ -540,7 +560,7 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
+@@ -542,7 +562,7 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
  		return
  	}
  
@@ -4258,7 +4269,7 @@ index e72ec50..e44e1c4 100644
  	if strings.TrimSpace(prompt) == "" && len(images) == 0 {
  		writeJSON(w, 400, map[string]interface{}{"error": map[string]string{"message": "empty input"}})
  		return
-@@ -643,12 +663,15 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
+@@ -645,12 +665,15 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
  	var toolCalls []ToolCall
  	var res *StreamResult
  	if rtCfg().MultiTurn && len(images) == 0 && modelCfg.Tool == 0 {
