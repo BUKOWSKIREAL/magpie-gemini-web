@@ -4742,7 +4742,7 @@ index 0000000..cfdd6cf
 +	}
 +}
 diff --git a/internal/app/strict_model.go b/internal/app/strict_model.go
-index 05107a7..99858fe 100644
+index 05107a7..6817531 100644
 --- a/internal/app/strict_model.go
 +++ b/internal/app/strict_model.go
 @@ -177,7 +177,8 @@ func strictLineCheck(mc ModelConfig, accountID func() int64) func(line string) e
@@ -4755,6 +4755,77 @@ index 05107a7..99858fe 100644
  }
  
  // modelDowngraded 判断服务端自报的显示名是不是请求的那个模型。
+@@ -200,11 +201,41 @@ func modelDowngraded(mc ModelConfig, reported string) bool {
+ 	if reportedMediaTool(reported) != 0 {
+ 		return false
+ 	}
+-	if got == want || strings.HasPrefix(got, want+" ") {
++	if modelNameMatches(got, want) {
+ 		return false
+ 	}
+ 	for _, alias := range mc.UpstreamAliases {
+-		if name := foldModelName(alias); name != "" && (got == name || strings.HasPrefix(got, name+" ")) {
++		if modelNameMatches(got, foldModelName(alias)) {
++			return false
++		}
++	}
++	return true
++}
++
++// modelNameMatches 按整词前缀比较两个已折叠的显示名。
++//
++// 上游有时省掉代号前面的整数代际（#176：请求 4 Neon，思考档回报 "Neon High"、
++// 普通档回报 "Neon"），所以 want 以纯整数词开头时，去掉这个词再比一次。
++// 只去整数："3.1 Pro" 这种带小数点的版本号不放宽，否则 "Pro" 会过宽。
++func modelNameMatches(got, want string) bool {
++	if want == "" {
++		return false
++	}
++	if got == want || strings.HasPrefix(got, want+" ") {
++		return true
++	}
++	if gen, rest, ok := strings.Cut(want, " "); ok && rest != "" && isAllDigits(gen) {
++		return got == rest || strings.HasPrefix(got, rest+" ")
++	}
++	return false
++}
++
++func isAllDigits(s string) bool {
++	if s == "" {
++		return false
++	}
++	for _, r := range s {
++		if r < '0' || r > '9' {
+ 			return false
+ 		}
+ 	}
+diff --git a/internal/app/strict_model_test.go b/internal/app/strict_model_test.go
+index 481960f..7c6d137 100644
+--- a/internal/app/strict_model_test.go
++++ b/internal/app/strict_model_test.go
+@@ -165,6 +165,22 @@ func TestModelDowngraded(t *testing.T) {
+ 		{"gemini-4-neon-thinking", "4 Neon High", false},
+ 		{"gemini-4-neon", "3.5 Flash-Lite", true},
+ 		{"gemini-4-neon", "4 Hydrogen", true},
++		// #176（2026-12-18 实测）：上游省掉代际前缀，回报 "Neon" / "Neon High"
++		{"gemini-4-neon", "Neon", false},
++		{"gemini-4-neon-thinking", "Neon High", false},
++		{"gemini-3.1-pro", "Neon", false},
++		{"gemini-3.1-pro-thinking", "Neon High", false},
++		{"gemini-4-carbon", "Carbon High", false},
++		{"gemini-4-hydrogen", "Hydrogen", false},
++		// 去掉前缀后仍要断在词边界、仍要认出别的档位
++		{"gemini-4-neon", "Neonate", true},
++		{"gemini-4-neon", "Helium", true},
++		{"gemini-4-neon", "Hydrogen", true},
++		{"gemini-4-hydrogen", "Neon High", true},
++		{"gemini-4-carbon", "Neon", true},
++		// 带小数点的版本号不放宽："Pro" / "Flash" 不能当成 3.1 Pro / 3.6 Flash
++		{"gemini-3.1-pro", "Pro", true},
++		{"gemini-3.6-flash", "Flash", true},
+ 		{"gemini-3.7-flash", "3.8 Flash", false},
+ 		{"gemini-4-hydrogen", "4 Hydrogen", false},
+ 		{"gemini-4-hydrogen-thinking", "4 Hydrogen High", false},
 diff --git a/internal/app/strict_proxy_binding_test.go b/internal/app/strict_proxy_binding_test.go
 index 9d90e31..b55813b 100644
 --- a/internal/app/strict_proxy_binding_test.go
